@@ -1,19 +1,13 @@
-# Keeps Swing Coach up to date by itself and puts it online. Nobody has to press anything.
-#   every 3 hours: new tournaments and deck lists    once a day: the card list    once a week: the rules engine
+# A spare way to publish, on GitHub Pages. It only runs by hand: the live site updates itself on Cloudflare (see README).
 name: Update and publish
 on:
-  push: { branches: [main] }
-  schedule:
-    - cron: '23 1-22/3 * * *'
-    - cron: '41 6 * * *'
-    - cron: '53 7 * * 1'
   workflow_dispatch:
 permissions: { contents: read }
 concurrency: { group: site, cancel-in-progress: false }
 jobs:
   # someone else's code is only bundled here, in a job that can't change anything
   rules:
-    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '53 7 * * 1'
+    if: true
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -38,7 +32,7 @@ jobs:
       - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - name: New tournaments, and cards once a day
-        run: node tools/update.mjs ${{ (github.event.schedule == '41 6 * * *' || github.event_name == 'workflow_dispatch') && 'cards' || '' }}
+        run: node tools/update.mjs cards
       - name: Take the new rules engine if it passed its test
         if: needs.rules.result == 'success'
         uses: actions/download-artifact@v8

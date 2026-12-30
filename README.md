@@ -6,25 +6,21 @@ Everything runs in the visitor's browser. There are no accounts, and matches and
 
 ## How it stays up to date
 
-GitHub runs `.github/workflows/site.yml` on a timer and publishes the site again:
+The site is on Cloudflare Pages: https://optcg-coach.pages.dev. Every three hours a small timer (`updater/`) has it rebuilt, and each rebuild runs `npm run cloud`:
 
-| What | When | From |
-|---|---|---|
-| Tournaments and deck lists | every 3 hours | [Limitless](https://play.limitlesstcg.com) |
-| Card list | every day | [punk-records](https://github.com/buhbbl/punk-records) |
-| Rules engine | every Monday, only if it passes the test | [open-optcg](https://github.com/daavoo/open-optcg) |
+| What | From |
+|---|---|
+| New tournaments and deck lists | [Limitless](https://play.limitlesstcg.com) |
+| Card list | [punk-records](https://github.com/buhbbl/punk-records) |
+| Rules engine, as it was last Monday, only if it passes the test | [open-optcg](https://github.com/daavoo/open-optcg) |
 
-If a source is down or sends something odd, the last good data stays. To update right now: **Actions**, **Update and publish**, **Run workflow**.
+If a source is down or sends something odd, the last good data stays. To update right now: open the project in Cloudflare and press **Retry deployment**, or push a change here.
 
-## Putting it online
+## Setting it up again
 
-1. Put these files in a **public** GitHub repository, on the `main` branch.
-2. **Settings**, **Pages**, **Source**: choose **GitHub Actions**.
-3. **Actions**, **Update and publish**, **Run workflow**. The link shows up there after a few minutes.
-
-### On Cloudflare Pages instead
-
-Connect the repository, then set the build command to `npm run cloud` and the output folder to `dist`. That one command does every update above. To run it on a timer, call the project's deploy hook every few hours.
+1. Cloudflare, **Workers & Pages**, connect this repository as a Pages site. Build command `npm run cloud`, output folder `dist`.
+2. In that site's settings, add a deploy hook for `main`.
+3. Connect the repository again as a Worker with `updater` as its root folder, and save the hook there as a secret called `HOOK`.
 
 ## On your own computer
 

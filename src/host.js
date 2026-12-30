@@ -1,5 +1,5 @@
 /* The web app's doors to the outside: the sim folder the player picked (read only), and the stats that come with the site.
-   There is no server and no account: matches and decks stay in this browser. */
+   There is no account. Matches and decks stay in this browser unless the player turns on sync (sync.js). */
 (() => {
   const M = document.querySelector('meta[name="swing"]'), cfg = JSON.parse(M.content), canPick = typeof window.showDirectoryPicker === 'function', ROOT = '/sim', SETTINGS = '/home/.config/SwingCoach/settings.json';
   window.SWING_APP = true; const store = { open: () => new Promise((ok, no) => { const r = indexedDB.open('swingcoach-folder', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }), async run(mode, f) { const d = await this.open(); return new Promise((ok, no) => { const r = f(d.transaction('h', mode).objectStore('h')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); } };

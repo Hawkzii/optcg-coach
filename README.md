@@ -2,7 +2,11 @@
 
 A free, unofficial coach for the One Piece Card Game. It reads finished OPTCG Sim matches (or OPlayTCG replay files), shows the turns that decided them and better lines, and keeps track of the online meta.
 
-Everything runs in the visitor's browser. There are no accounts, and matches and decks never leave their device.
+Everything runs in the visitor's browser. There are no accounts, and matches and decks stay on their device unless they turn on sync.
+
+## Sync
+
+A player can turn on sync in Settings to have the same history on every device. They get a code; the browser makes a key from it and locks each match before sending it (`src/sync.js`), so the online copy can't be read without the code, not even by whoever runs the site. `functions/api/sync.js` stores those locked copies in a Cloudflare D1 database. It needs one setting: in the Pages project, **Settings, Bindings**, a D1 database called `DB`. The tables make themselves.
 
 ## How it stays up to date
 

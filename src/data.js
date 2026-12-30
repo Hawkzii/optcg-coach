@@ -419,7 +419,9 @@ function create(env) {
     return null;
   }
 
-  return { init, install, openApp, connect, access, syncMeta, loadMeta, lastCheck, onMeta, metaTable, matchups, findSim, setSimFolder, simFolder, listMatches, readMatch, simStatus, watchMatches, loadLists, cardArt, artFolder, artNames, notify, settings, saveSettings, create, _: { wilson, pickEvents, readStandings, readLists, readPairings, finishState, RULE, idle: () => running, stop: () => { if (autoStop) autoStop(); autoStop = null; } } };
+  /* the same rule for a file handed over by the player: over, or untouched for a quarter of an hour */
+  const gameOver = (text, f) => { const s = finishState(text), age = now() - f.mtime; return !!(s.end || s.marker || age >= RULE.stale) && !(/\.partial\./i.test(f.name) && (text.length < 4000 || age < RULE.stale)); };
+  return { gameOver, init, install, openApp, connect, access, syncMeta, loadMeta, lastCheck, onMeta, metaTable, matchups, findSim, setSimFolder, simFolder, listMatches, readMatch, simStatus, watchMatches, loadLists, cardArt, artFolder, artNames, notify, settings, saveSettings, create, _: { wilson, pickEvents, readStandings, readLists, readPairings, finishState, RULE, idle: () => running, stop: () => { if (autoStop) autoStop(); autoStop = null; } } };
 }
 const Pipes = create();
 if (typeof module !== 'undefined' && module.exports) module.exports = Object.assign(Pipes, { create }); else root.Pipes = Pipes;

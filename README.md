@@ -22,6 +22,10 @@ If a source is down or sends something odd, the last good data stays. To update 
 2. **Settings**, **Pages**, **Source**: choose **GitHub Actions**.
 3. **Actions**, **Update and publish**, **Run workflow**. The link shows up there after a few minutes.
 
+### On Cloudflare Pages instead
+
+Connect the repository, then set the build command to `npm run cloud` and the output folder to `dist`. That one command does every update above. To run it on a timer, call the project's deploy hook every few hours.
+
 ## On your own computer
 
 `npm ci`, then `npm run update`, `npm test`, `npm run build`. The site is in `dist/`.

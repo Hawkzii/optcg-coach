@@ -7,7 +7,8 @@
     "build": "node tools/build.mjs",
     "test": "node tools/test.mjs",
     "cloud": "node tools/cloud.mjs",
-    "test:cards": "node tools/effects.cjs"
+    "test:cards": "node tools/effects.cjs",
+    "test:rules": "node tools/rulings.cjs"
   },
   "devDependencies": {
     "@noble/hashes": "2.5.1",

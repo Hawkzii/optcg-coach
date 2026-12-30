@@ -18,7 +18,12 @@ function reshuffle(st, seat, R) {
 }
 const codeOf = (st, i) => { if (/^p[12]-leader$/.test(i)) return 'L'; for (const p of ['p1', 'p2']) { const P = st.players[p]; for (const z of [P.board, P.hand, P.stage ? [P.stage] : []]) { const c = z.find(x => x.instanceId === i); if (c) return c.cardNumber; } } return '?'; };
 const sig = (st, a) => a.type === 'play-card' ? 'P:' + codeOf(st, a.cardInstanceId) : a.type === 'attach-don' ? 'D:' + codeOf(st, a.targetInstanceId) : a.type === 'activate-main' ? 'A:' + (/-leader$/.test(a.sourceInstanceId) ? 'L' : a.sourceCardNumber) : a.type === 'attack' ? 'S:' + codeOf(st, a.attackerInstanceId) + '>' + codeOf(st, a.targetInstanceId) : null;
-const act = (s, a) => O.applyAction(s, { ...a, revision: s.revision }).state;
+/* Comprehensive Rules 1-2-1-1-2 and 9-2-1-2: a player with no cards left in the deck loses at once. The engine waits for the next draw, so it is settled here. */
+function settle(s) {
+  if (s.phase === 'finished' || s.phase === 'mulligan') return s; const out = ['p1', 'p2'].filter(p => { const r = (O.cards.get(s.players[p].leaderCardNumber) || {}).rules || {}; return !s.players[p].deck.length && !r.survivesEmptyDeck && !r.winsOnEmptyDeck; }); if (!out.length) return s;
+  return { ...s, phase: 'finished', winner: out.length > 1 ? null : out[0] === 'p1' ? 'p2' : 'p1', resultReason: 'deck-exhaustion' };
+}
+const act = (s, a) => settle(O.applyAction(s, { ...a, revision: s.revision }).state);
 const mine = (s, seat, turn) => s.phase === 'main' && s.activePlayer === seat && s.turnPlayerId === seat && s.turn === turn;
 const agents = st => ({ p1: new O.local.RegistryRulesAgent(st.players.p1.leaderCardNumber), p2: new O.local.RegistryRulesAgent(st.players.p2.leaderCardNumber) });
 const choose = (ag, s) => ag[s.activePlayer].chooseAction(O.observe(s, s.activePlayer));
@@ -47,7 +52,7 @@ async function playout(st, seat, plan, ag, info) {
     } else a = await choose(ag, s);
     s = act(s, a); if (info && s.turn !== turn && !info.done) { info.done = true; info.life = s.players[seat === 'p1' ? 'p2' : 'p1'].life.length; }
   }
-  if (info && s.turn === turn && s.winner === seat) info.now = true; return s.phase === 'finished' ? (s.winner === seat ? 1 : 0) : .5;
+  if (info && s.turn === turn && s.winner === seat) info.now = true; return s.phase === 'finished' && s.winner ? (s.winner === seat ? 1 : 0) : .5;
 }
 const nm = c => c === 'L' ? 'Leader' : G.card(c).name;
 function words(plan) { const out = []; let don = {}; for (const p of plan) { const t = p[0], v = p.slice(2); if (t === 'D') { const l = out[out.length - 1]; if (l && l.t === 'D' && l.v === v) l.n++; else out.push({ t, v, n: 1 }); } else out.push({ t, v }); }
@@ -77,5 +82,5 @@ async function compare(ex, K, o = {}, progress = () => {}) {
   const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, err: 2 * Math.sqrt(Math.max(.005, w * (1 - w)) / Math.max(1, l.r.length)), now: l.now, skipped: l.skipped, gain: av, sure: !l.played && n >= 30 && av > 2.2 * se && av > .02 }; }).sort((a, b) => b.win - a.win);
   return { lines, tried: all.length, ms: Date.now() - t0 };
 }
-const api = { prep, run, compare, snapshot, words, known, O }; if (node) module.exports = api; else root.Full = api;
+const api = { prep, run, compare, snapshot, words, known, act, settle, O }; if (node) module.exports = api; else root.Full = api;
 })(typeof self !== 'undefined' ? self : this);

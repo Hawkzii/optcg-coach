@@ -16,4 +16,4 @@ try {
   git('clone', '-q', '--filter=blob:none', '--no-checkout', 'https://github.com/daavoo/open-optcg', 'up'); const c = git('-C', 'up', 'rev-list', '-1', '--first-parent', '--before=' + d.toISOString(), 'HEAD'); if (!/^[0-9a-f]{40}$/.test(c)) throw Error('no version from before Monday'); git('-C', 'up', 'checkout', '-q', c);
   run('rules/build.mjs', path.join(T, 'up')); run('tools/test.mjs'); console.log('rules engine: ' + c.slice(0, 7));
 } catch (e) { console.log('rules engine: keeping the saved one (' + String(e.message).split('\n')[0] + ')'); fs.writeFileSync(rules, good); run('tools/test.mjs'); }
-execFileSync(process.execPath, ['tools/build.mjs'], { cwd: R, stdio: 'inherit', env: { ...process.env, SITE_URL: site || '' } });
+execFileSync(process.execPath, ['tools/build.mjs'], { cwd: R, stdio: 'inherit', env: { ...process.env, SITE_URL: site === 'https://optcg-coach.pages.dev' ? 'https://tcgswing.com' : site || '' } });

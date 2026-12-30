@@ -30,7 +30,7 @@ self.MatchReplay = H => {
     if (w === 'play') return playing ? stop() : play(); if (w === 'speed') { W.speed = +v; keep(); if (playing) { clearTimeout(timer); next(); } return bar(); }
     if (w === 'cycle') return act('speed', SPEED[(SPEED.indexOf(W.speed) + 1) % SPEED.length]); if (w === 'flip') { me = 3 - me; els.clear(); shown = null; el.querySelectorAll('.wz').forEach(z => z.replaceChildren()); turns(); log(); H.side?.(me); return draw(false); }
     if (w === 'trash') return H.pile(v === '1' ? 'Your trash' : 'Their trash', F[at].s[v === '1' ? me : 3 - me].trash.map(c => c.code).reverse()); if (w === 'review') return H.review(+v); if (w === 'tab') { W.tab = v; keep(); return bar(); }
-    stop(); if (w === '-') return go(at - 1); if (w === '+') return go(at + 1); const i = T.indexOf(turnAt(at)); if (w === 't-') return go(at > T[i].from ? T[i].from : (T[i - 1] || T[0]).from); if (w === 't+') return go((T[i + 1] || { from: F.length - 1 }).from); if (w === 'at') { go(+v); const b = $('.wb'); if (b.getBoundingClientRect().bottom < 200) b.scrollIntoView({ block: 'start' }); return; }
+    stop(); if (w === '-') return go(at - 1); if (w === '+') return go(at + 1); const i = T.indexOf(turnAt(at)); if (w === 't-') return go(at > T[i].from ? T[i].from : (T[i - 1] || T[0]).from); if (w === 't+') return go((T[i + 1] || { from: F.length - 1 }).from); if (w === 'at') { go(+v); if (!quiet()) $('.wb').animate([{ opacity: .25 }, { opacity: 1 }], { duration: 320 }); const b = $('.wb'); if (b.getBoundingClientRect().bottom < 200) b.scrollIntoView({ block: 'start' }); return; }
   }
   const go = (i, move = true) => { i = Math.max(0, Math.min(F.length - 1, i)); if (i === at) return; const near = Math.abs(i - at) === 1; at = i; draw(move && near); };
   function next() { timer = setTimeout(() => { if (!el || !el.isConnected || el.hidden) return stop(); if (at >= F.length - 1) return stop(); go(at + 1); if (at >= F.length - 1 || W.stop && atEnd()) return stop(); next(); }, (WAIT[F[at].k] ?? 1100) / W.speed); }
@@ -65,7 +65,7 @@ self.MatchReplay = H => {
   }
   function words(f) {
     const b = $('.wc0'), over = f.k === 'over', won = G.winner === me, x = f.x, t = over ? (G.winner ? (won ? 'You win' : 'They win') + (/concede/i.test(G.reason || '') ? ' by concession' : '') : 'The file ends here') : f.t; b.dataset.k = f.k; b.dataset.who = f.who === me ? 'me' : 'op';
-    b.innerHTML = `${over || f.k === 'open' ? '' : `<b>${nameOf(f.who)}</b>`}<span>${esc(t)}</span>${x && x.p == null && x.add ? `<em>+${k(x.add)} so far</em>` : ''}`;
+    const T0 = turnAt(at), first = T0 && T0.n > 0 && at === T0.from; b.dataset.first = first ? 1 : ''; b.innerHTML = `${first ? `<strong>Turn ${T0.n}, ${T0.o === me ? 'yours' : 'theirs'}</strong>` : ''}${over || f.k === 'open' ? '' : `<b>${nameOf(f.who)}</b>`}<span>${esc(t)}</span>${x && x.p == null && x.add ? `<em>+${k(x.add)} so far</em>` : ''}`;
   }
   /* the swing on the table right now */
   function arrow() {

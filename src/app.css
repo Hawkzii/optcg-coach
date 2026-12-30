@@ -292,3 +292,8 @@ body:has(#v-watch:not([hidden])) #botb{display:none}
 .steps li{border:0;padding:0;min-height:0}
 .wcoach ol{list-style:decimal;padding-left:20px}.wcoach ol li{border:0}
 .wh .row>button{gap:.28em}
+
+button.tk{background:none;border:0;box-shadow:none;min-height:0;padding:0 0 5px;border-radius:4px;cursor:pointer;font-weight:inherit;display:block;width:100%}button.tk:hover,button.tk.on{color:var(--ink);background:none}button.tk.hot{color:var(--gold);font-weight:700}button.tk.on{font-weight:700;text-decoration:underline;text-underline-offset:3px}
+#insp{scroll-margin-top:12px}.tnav{gap:4px;margin-bottom:10px;align-items:center}.tnav b{min-width:62px;text-align:center}.tnav button:last-child{margin-left:auto}
+.wc0 strong{flex:1 0 100%;font-size:15px}
+@media(max-width:899px){#insp{scroll-margin-top:68px}}

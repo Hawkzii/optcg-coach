@@ -24,7 +24,7 @@ async function meta() {
 const ID = /^(?:(?:OP|ST|EB|PRB)\d{2}|P)-\d{3}$/, text = t => String(t || '').replace(/<br\s*\/?>/gi, '\n').trim();
 export function cardRows(files) {
   const best = new Map(); for (const L of files) for (const c of L) { const b = String(c.id).replace(/_(?:p|r)\d+$/, ''); if (!ID.test(b)) continue; const k = c.id === b ? '' : c.id, o = best.get(b); if (!o || k < o.k) best.set(b, { k, c }); }
-  return [...best].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([id, { c }]) => [id, String(c.name), c.category[0], c.colors.join('/'), c.cost || 0, (c.power || 0) / 1000, (c.counter || 0) / 1000, text(c.effect), text(c.trigger), c.types.join('/')]);
+  return [...best].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([id, { c }]) => [id, String(c.name), c.category[0], c.colors.join('/'), c.cost || 0, (c.power || 0) / 1000, (c.counter || 0) / 1000, text(c.effect), text(c.trigger), c.types.join('/'), (c.attributes || []).join('/')]);
 }
 async function cards() {
   const T = fs.mkdtempSync(path.join(os.tmpdir(), 'cards-')), git = (...a) => execFileSync('git', a, { cwd: T, stdio: ['ignore', 'pipe', 'inherit'] }).toString().trim();

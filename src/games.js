@@ -8,7 +8,7 @@ const own = (t, k) => new RegExp('(^|\\n|[.)\\]]\\s?/?\\s?)\\[' + k + '\\](?!\\s
 const tidy = n => String(n).replace(/\.D\./g, ' D. ').replace(/(\w)\.(?=[A-Z])/g, (m, a, i, t) => /\b(Mr|Dr|Ms|St)$/.test(t.slice(0, i + 1)) ? m : a + ' ').replace(/(\w)"([^"]+)"(\w)/g, '$1 "$2" $3').replace(/([^.])\.$/, '$1');
 function loadCards(rows) {
   for (const r of rows) {
-    const t = r[7] || '', c = DB[r[0]] = { id: r[0], name: tidy(r[1]), cat: r[2], color: r[3], cost: r[4], power: r[5], counter: r[6], text: t, trigger: r[8], types: r[9], blocker: own(t, 'Blocker'), da: own(t, 'Double Attack'), ub: own(t, 'Unblockable'), rush: own(t, 'Rush'), rushChar: own(t, 'Rush: Character') };
+    const t = r[7] || '', c = DB[r[0]] = { id: r[0], name: tidy(r[1]), cat: r[2], color: r[3], cost: r[4], power: r[5], counter: r[6], text: t, trigger: r[8], types: r[9], attr: r[10] || '', blocker: own(t, 'Blocker'), da: own(t, 'Double Attack'), ub: own(t, 'Unblockable'), rush: own(t, 'Rush'), rushChar: own(t, 'Rush: Character') };
     const m = r[2] === 'E' && /\[Counter\][\s\S]*?\+(\d)000/.exec(t); if (m) c.ev = +m[1];
   } return DB;
 }
@@ -125,7 +125,8 @@ function parseSim(text, opt) {
       } else if ((m = /^[^:\[]*\[([A-Z0-9]+-\d+)\]: /.exec(body)) && card(m[1]).cat === 'E' && turn.acts.filter(x => x === 'P:' + m[1]).length < (turn.used && turn.used[m[1]] || 0)) turn.acts.push('P:' + m[1]); }
     // effects that stand cards or DON!! back up at the end of the turn: keep the board from just before them
     if (who && turn && !turn.end && who === turn.owner && body !== 'End Turn' && !/^(Hand|Board|Trash|Life): /.test(body)) { const z = /^[^\[]*\[([A-Z0-9]+-\d+)\]: (?:Activate \d+ Don|Set .* to Active)/.exec(body); if (z && /\[End of Your Turn\]|at the end of this turn/.test(card(z[1]).text || '')) turn.main = turn.main || turn.pre || snap(); else turn.main = turn.pre = null; }
-    if (turn && who && (m = /\]: Grant Unblockable to .*\[([A-Z0-9]+-\d+)\]$/.exec(body))) { const z = [S[who].leader, ...S[who].chars].find(q => q.code === m[1]); if (z) z.ub = turn.n; }
+    if (turn && who && (m = /\]: Grant (Unblockable|Blocker|Rush|Double Attack|Banish) to .*\[([A-Z0-9]+-\d+)\]( until .*)?$/.exec(body))) { const z = [S[who].leader, ...S[who].chars].filter(q => q.code === m[2]).pop(); if (z) { z.gr = { ...z.gr, [m[1]]: turn.n + (m[3] || m[1] === 'Blocker' && who === turn.owner ? 1 : 0) }; if (m[1] === 'Unblockable') z.ub = turn.n; } }
+    if (turn && who && (m = /^[^\[]*\[([A-Z0-9]+-\d+)\]: Set (.*)\[([A-Z0-9]+-\d+)\] *to Active/.exec(body))) { for (const q of [S[who].leader, ...S[who].chars, ...S[who].stage]) if (q.code === m[1]) { q.used = turn.n; break; } if (atk && !atk.result && atk.by === who && m[3] === atk.attacker) atk.again = true; }
     if (body === 'End Turn') { if (!turn || turn.end) { begin(who); if (rec && rec.w) rec.w.at = turn; } if (!turn.start) turn.start = turn.start0 || null; turn.end = snap(); if (!turn.main) turn.main = turn.end; turn.done = true; atk = null; continue; }
     if (who && !G.checks && (m = /^Life: (\d+)/.exec(body))) { const lf = S[who].life; while (lf.length > +m[1]) lf.shift(); while (lf.length < +m[1]) lf.push({ code: '' }); G.lifeRead = true; continue; }
     if (who && !lifeMoves && (m = /^Hand: \[(.*)\]/.exec(body))) { S[who].hand = m[1].split(',').map(c => c.trim()).filter(Boolean).map(code => ({ code })); continue; }
@@ -215,7 +216,82 @@ function parseAny(text, opt) {
 }
 
 /* ---------- positions ---------- */
-const BLOCK = (c, s) => { const k = card(c.code), m = s && /If you have (\d+) or less Life cards, this Character gains \[Blocker\]/.exec(k.text || ''); return k.blocker || (c.kw || []).some(x => /blocker/i.test(x)) || !!m && s.life.length <= +m[1]; };
+/* ---------- card text: keywords a card only has while something is true, and effects that stand a card back up ----------
+   Read from the printed text, so new sets work without new code. A condition that can't be read counts as not met. */
+const TAG = "(?:On Play|Activate: Main|When Attacking|End of Your Turn|On K\\.O\\.|On Your Opponent's Attack|Counter|Main|On Block|DON!! x\\d+|Your Turn|Opponent's Turn|Once Per Turn|Trigger)", KW = ['Blocker', 'Rush', 'Double Attack', 'Unblockable', 'Banish'], plainT = t => String(t || '').replace(/\((?:You may|After|This|When|If)[^()]*\)/g, ' ').replace(/[\u2212\u2013]/g, '-').replace(/\s+/g, ' ').trim(), flatN = n => String(n).replace(/[^A-Za-z0-9]/g, '').toLowerCase(), FXC = {};
+const uniq = a => [...new Set(a)], inside = (t, a, b) => [...t.matchAll(new RegExp('\\' + a + '([^' + '\\' + b + ']+)\\' + b, 'g'))].map(m => m[1]);
+/* does card z on the board fit words such as: yellow {Supernovas} type Character with a cost of 5 or less */
+function fits(z, d, s, o, self) {
+  const k = card(z.code); if (!k.name) return false; if (/other than this|other Character/i.test(d) && z === self) return false;
+  const w = d.replace(/ other than .*$/, ''), out = / other than ((?:(?!this)[^,])*)/.exec(d), col = /\b(red|green|blue|purple|black|yellow)\b/i.exec(w), ty = inside(w, '{', '}'), inc = [...w.matchAll(/type including "([^"]+)"/g)].map(m => m[1]), nam = inside(w, '[', ']').filter(n => !KW.includes(n) && !/^(?:On Play|When Attacking)$/.test(n)), at = inside(w, '<', '>');
+  if (out && inside(out[1], '[', ']').some(n => flatN(n) === flatN(k.name))) return false; if (col && !String(k.color).toLowerCase().includes(col[1].toLowerCase())) return false; const T = String(k.types || '').split('/');
+  if (ty.length && !(/both the/.test(w) ? ty.every(x => T.includes(x)) : ty.some(x => T.includes(x)))) return false; if (inc.length && !inc.some(x => T.some(y => y.includes(x)))) return false; if (nam.length && !nam.some(n => flatN(n) === flatN(k.name))) return false; if (at.length && !at.some(a => k.attr.split('/').includes(a))) return false;
+  let m; if ((m = /(base )?cost of (\d+)(?: to (\d+))?( or (?:less|more))?/.exec(w))) { const v = m[1] ? k.cost : costOf(z, s, o); if (m[3] ? v < +m[2] || v > +m[3] : /less/.test(m[4] || '') ? v > +m[2] : /more/.test(m[4] || '') ? v < +m[2] : v !== +m[2]) return false; }
+  if ((m = /(\d{4,5}) (base )?(?:or (more|less) )?power(?: or (more|less))?/.exec(w))) { const v = Math.round((m[2] ? k.power : pow(z)) * 1000), q = m[3] || m[4]; if (q === 'less' ? v > +m[1] : q === 'more' ? v < +m[1] : v !== +m[1]) return false; }
+  if (/\brested\b/.test(w) && !z.rested) return false; if (/without an? \[(On Play|When Attacking)\]/.test(w) && String(k.text).includes('[' + /without an? \[([^\]]+)\]/.exec(w)[1] + ']')) return false; return true;
+}
+let deep = 0; function costOf(z, s, o) { const k = card(z.code); if (!s || deep > 2) return k.cost; deep++; try { return k.cost + statics(z.code).filter(c => c.cost && c.self && holds(c, z, s, o, false)).reduce((a, c) => a + c.cost, 0); } finally { deep--; } }
+const num = (v, n, w) => /less/.test(w || '') ? v <= n : /more/.test(w || '') ? v >= n : v === n, donAll = s => s.don.length + (s.leader.don || 0) + s.chars.reduce((a, c) => a + (c.don || 0), 0), donGiven = s => (s.leader.don || 0) + s.chars.reduce((a, c) => a + (c.don || 0), 0);
+/* one condition: true, false, or null when the words are new to it */
+function cond(q, c, s, o) {
+  q = q.trim().replace(/^if /i, ''); let m; const L = card(s.leader.code), LT = String(L.types || '').split('/'), all = [...s.chars, ...s.stage];
+  if (/^(?:it|this Character) has (\d+) power or (more|less)/.test(q)) { m = /(\d+) power or (more|less)/.exec(q); return num(Math.round(pow(c) * 1000), +m[1], m[2]); }
+  if (/^your Leader is multicolored/.test(q)) return /\//.test(L.color); if ((m = /^your Leader is [\[{]([^\]}]+)[\]}]/.exec(q))) return flatN(m[1]) === flatN(L.name) || LT.includes(m[1]);
+  if (/^your Leader(?:'s type includes| has)/.test(q)) { const t = inside(q, '{', '}'), i = /type includes "([^"]+)"/.exec(q), p = /(\d+) power or (more|less)/.exec(q); return (!t.length || t.some(x => LT.includes(x))) && (!i || LT.some(x => x.includes(i[1]))) && (!p || num(Math.round(pow(s.leader) * 1000), +p[1], p[2])) && (t.length || i || p ? true : null); }
+  if ((m = /^your opponent's Leader has (\d+) power or (more|less)/.exec(q))) return num(Math.round(pow(o.leader) * 1000), +m[1], m[2]);
+  if (/^you have less Life cards than your opponent/.test(q)) return s.life.length < o.life.length; if ((m = /^you have (\d+)(?: or (less|more))? Life cards?/.exec(q))) return num(s.life.length, +m[1], m[2]); if ((m = /^your opponent has (\d+) or (less|more) Life/.exec(q))) return num(o.life.length, +m[1], m[2]);
+  if ((m = /^(?:you have )?(?:a total of )?(\d+) or (less|more) given DON!!/.exec(q)) || (m = /^you have a total of (\d+) or (more|less) given DON!!/.exec(q))) return num(donGiven(s), +m[1], m[2]);
+  if ((m = /^(you|your opponent) (?:have|has) (\d+)(?: or (less|more))? DON!! cards/.exec(q))) return num(donAll(m[1] === 'you' ? s : o), +m[2], m[3]);
+  if ((m = /^the number of DON!! cards on your field is (?:at least (\d+) less than|equal to or less than) the number on your opponent's field/.exec(q))) return m[1] ? donAll(s) <= donAll(o) - m[1] : donAll(s) <= donAll(o);
+  if ((m = /^you have (\d+) or (less|more) cards? in your hand/.exec(q))) return num(s.hand.length, +m[1], m[2]); if ((m = /^you have (\d+) or (less|more) (cards?|Events?) in your trash/.exec(q))) return num(/Event/.test(m[3]) ? s.trash.filter(z => card(z.code).cat === 'E').length : s.trash.length, +m[1], m[2]); if ((m = /^your deck has (\d+) cards/.exec(q))) return s.deck === +m[1];
+  if ((m = /^(?:you only have|the only Characters on your field are) (.+?) Characters/.exec(q))) return s.chars.every(z => fits(z, m[1], s, o)); if ((m = /^you have no other (.+)/.exec(q))) return !s.chars.some(z => z !== c && fits(z, m[1], s, o));
+  if ((m = /^there is a (Character.*)/.exec(q))) return s.chars.some(z => fits(z, m[1], s, o)) || o.chars.some(z => fits(z, m[1], o, s));
+  if ((m = /^your opponent has (\d+) or (more|less) Characters/.exec(q))) return num(o.chars.length, +m[1], m[2]); if ((m = /^your opponent has an? (Character.*)/.exec(q))) return o.chars.some(z => fits(z, m[1], o, s));
+  if ((m = /^you have (\d+) or more (.*Characters.*)/.exec(q))) return s.chars.filter(z => fits(z, m[2], s, o, c)).length >= +m[1]; if (/^this Character was played on this turn/.test(q)) return null;
+  if ((m = /^you have (\d+) or (more|less) rested DON!!/.exec(q))) return num(s.don.filter(d => d.rested).length, +m[1], m[2]); if ((m = /^there are (\d+) or (more|less) cards/.exec(q))) return num(s.trash.length, +m[1], m[2]); if ((m = /^you have (\[[^\]]+\](?: on your field)?)$/.exec(q))) return [s.leader, ...all].some(z => z !== c && fits(z, m[1], s, o));
+  if ((m = /^you have an? (.*(?:Character|\]|on your field).*)/.exec(q))) return (/Character/.test(m[1]) ? s.chars : [s.leader, ...all]).some(z => fits(z, m[1], s, o, c)); return null;
+}
+const conds = (q, c, s, o) => { const r = q.split(/ and (?=(?:you|your|the number|there|it)\b)/).map(x => cond(x, c, s, o)); return r.includes(false) ? false : r.includes(null) ? null : true; };
+/* the always-on lines of a card: who gets which keyword or cost, and when. Lines with an end time are one-off effects, which the match log reports */
+function statics(code) {
+  if (FXC[code]) return FXC[code].st; const t = plainT(card(code).text), st = [], tagsRe = new RegExp('^(?:\\u2022 )?((?:\\[' + TAG + '\\]\\s*/?\\s*)*)');
+  for (const raw of t.replace(/([.)]|\[(?:Blocker|Rush|Double Attack|Unblockable|Banish)\])\s+(?=(?:\u2022 )?(?:\[(?:DON|Opp|Your|On|Act|When|End|Once|Main|Counter|Trig)|If |All |This |Your |Then|Up |That |Apply))/g, '$1\n').replace(/: (?=\u2022)/g, ':\n').split('\n')) {
+    if (!/\bgains? /.test(raw) || /during this|until|up to \d|^Then/i.test(raw)) continue; const tg = tagsRe.exec(raw), tags = tg[1], b = raw.slice(tg[0].length).trim(); if (/On Play|Activate|When Att|End of|On K|On Your|Counter|\[Main|On Block|Trigger/.test(tags) || /^When /.test(b)) continue;
+    const g = b.search(/\bgains? /), kws = KW.filter(k => b.slice(g).includes('[' + k + ']')), cost = +(/gains? .*?\+(\d+) cost(?! for every)/.exec(b) || [])[1] || 0; if (!kws.length && !cost) continue;
+    const head = b.slice(0, g), im = /^If (.+?), (?=(?:this|these|that|all|your|up)\b)/i.exec(head), tail = / if (.+?)\.?$/.exec(b.slice(g)), sub = (im ? head.slice(im[0].length) : head).trim();
+    st.push({ kws, cost, don: +(/DON!! x(\d+)/.exec(tags) || [])[1] || 0, turn: /Opponent's Turn/.test(tags) ? 'opp' : /Your Turn/.test(tags) ? 'own' : '', if: im ? im[1] : tail && !/and if /.test(b.slice(g)) ? tail[1] : '', self: /this Characters?\b|this Leader|cannot be/i.test(sub) && !/^(?:all )?.*other than this Character *$/i.test(sub), lead: /^your Leader\b/i.test(sub), team: /^(?:all of )?your (?!Leader)(.+?)(?: and this Character| cards?)? *$/i.test(sub) ? sub.replace(/^(?:all of )?your /i, '').replace(/ and this Character.*$/, '') : '' });
+  }
+  FXC[code] = { st }; return st;
+}
+const holds = (c, z, s, o, own) => (!c.turn || c.turn === (own ? 'own' : 'opp')) && (z.don || 0) >= c.don && (!c.if || conds(c.if, z, s, o) === true);
+/* does this card have the keyword right now? s is its own side, o the other side, own: is it its owner's turn, n: the turn number */
+function HAS(z, kw, s, o, own, n) {
+  const k = card(z.code); if (kw === 'Blocker' ? k.blocker : kw === 'Rush' ? k.rush : kw === 'Double Attack' ? k.da : kw === 'Unblockable' ? k.ub : false) return true; if ((z.kw || []).some(x => flatN(x) === flatN(kw))) return true; if (z.gr && z.gr[kw] >= (n || 0)) return true; if (!s || !o) return false;
+  if (statics(z.code).some(c => c.self && c.kws.includes(kw) && holds(c, z, s, o, own))) return true;
+  for (const q of [s.leader, ...s.chars, ...s.stage]) for (const c of statics(q.code)) if (c.kws.includes(kw) && (c.lead && z === s.leader || c.team && z !== s.leader && fits(z, c.team, s, o, q)) && holds(c, q, s, o, own)) return true; return false;
+}
+const BLOCK = (z, s, o, n) => HAS(z, 'Blocker', s, o, false, n);
+/* effects a player can use in the middle of their turn to stand a card back up */
+function stands(code) {
+  statics(code); const F = FXC[code]; if (F.up) return F.up; const t = plainT(card(code).text), up = [], re = new RegExp('((?:\\[' + TAG + '\\]\\s*/?\\s*)+)((?:(?!\\[' + TAG + '\\]).)*)', 'g');
+  for (const m of t.matchAll(re)) {
+    const tags = m[1], b = m[2], q = /(?:^|: |, |\. Then, | and |\. |may )set (?!up to \d+ of your (?:DON|purple Stages)|it |them )(.+?) as active(?! at the end)/i.exec(b); if (!q || /End of|On Play|On K|On Your|Counter|\[Main|On Block|Trigger/.test(tags) || !/Activate|When Att|Your Turn|Once|DON!! x/.test(tags)) continue;
+    const pre = b.slice(0, q.index) + ', ', c = { act: /Activate/.test(tags), hit: /When Att/.test(tags), don: +(/DON!! x(\d+)/.exec(tags) || [])[1] || 0, rest: 0, back: 0, hand: 0, life: /add 1 card from (?:the top|your Life)/i.test(pre) ? 1 : 0, trash: +(/return (\d+) cards from your trash/.exec(pre) || [])[1] || 0, chars: /(?:rest|return|trash) (\d+) of your (?!DON|active)[^:]*Characters/.test(pre) ? +RegExp.$1 : 0, gone: /trash this Character/.test(pre), battle: /battles? (?:and|your)/i.test(b) && !/K\.O\./.test(b), never: /K\.O\.'d|and K\.O\./.test(b), if: '', to: q[1] };
+    const o9 = /[\u2460-\u2468\u2780-\u2788]/.exec(pre); if (o9) { const u = o9[0].charCodeAt(0); c.rest = u < 0x2500 ? u - 0x245f : u - 0x277f; } c.rest = Math.max(c.rest, +(/rest (\d+) of your DON!!/.exec(pre) || [])[1] || 0); c.back = Math.max(+(/DON!! -(\d+)/.exec(pre) || [])[1] || 0, +(/return (\d+) of your (?:active )?DON!!/.exec(pre) || [])[1] || 0); c.hand = +(/trash (\d+) (?:\{[^}]+\} type )?(?:cards?|Events?) from your hand/.exec(pre) || [])[1] || 0;
+    const im = /(?:^|: |\. Then, |\. )If ((?:(?!battles).)+?), $/i.exec(pre); if (im) c.if = im[1]; if (!c.never) up.push(c);
+  }
+  return F.up = up;
+}
+/* extra swings those effects can still give this turn: [{ by, name, power, da, ub }]. don: how much active DON!! there is */
+function restand(s, o, n, don, opt = {}) {
+  const out = [], canGo = z => z === s.leader || z.turn !== n || HAS(z, 'Rush', s, o, true, n), lead = 'their Leader';
+  for (const q of [s.leader, ...s.chars, ...s.stage]) for (const c of stands(q.code)) {
+    if (q.used === n || !c.act && !c.hit && !c.battle || c.battle && !c.act && !opt.battle || c.rest > don || c.back > donAll(s) || c.hand > s.hand.length || c.life > s.life.length || c.trash > s.trash.length || c.chars && s.chars.filter(z => z !== q).length < c.chars || (q.don || 0) + don < c.don) continue; if (c.if && conds(c.if, q, s, o) !== true) continue; if (c.battle && !opt.battle) continue; if (c.gone && s.chars.length < 2) continue;
+    const self = /^this/i.test(c.to), L = self ? [q] : [...(/Leader/.test(c.to) ? [s.leader] : []), ...(/Character|cards?\b|\]/.test(c.to) && !/^your [^C]*Leader$/.test(c.to) ? s.chars : [])].filter(z => (z !== q || !c.gone) && fits(z, c.to.replace(/ or Characters?/, ''), s, o, q)), ok = L.filter(z => canGo(z) && !(opt.no && opt.no.has(z)) && !(c.hit && self && q.rested && !opt.fresh) && !out.some(e => e.z === z)); if (!ok.length) continue;
+    const z = ok.sort((a, b) => pow(b) - pow(a))[0], k = card(z.code); out.push({ z, by: card(q.code).name, self: z === q, rest: c.rest, name: z === s.leader ? lead : k.name, power: pow(z), da: HAS(z, 'Double Attack', s, o, true, n), ub: HAS(z, 'Unblockable', s, o, true, n) }); don -= c.rest; break;
+  }
+  return out;
+}
 /* what is still unseen from one side's deck: counts per counter type, estimated from every card that player showed all game */
 function poolFor(G, f, side) {
   const s = f[side], seen = [...s.chars, ...s.trash, ...s.stage].map(x => x.code), unseen = Math.max(s.deck + s.hand.length + s.life.length, 1), all = G.seen[side], n = all.length;
@@ -251,12 +327,12 @@ function lockedSet(G, chars, side, turnN) {
 }
 function attackPos(G, f, side, turnN, fresh) {
   const s = f[side], d = f[3 - side], attackers = []; const L = card(s.leader.code);
-  if (!s.leader.rested) attackers.push({ name: L.name + ' (Leader)', code: s.leader.code, power: pow(s.leader), da: L.da, ub: L.ub || s.leader.ub === turnN, leader: true });
-  const no = lockedSet(G, s.chars, side, turnN), stuck = lockedSet(G, d.chars, 3 - side, turnN), count = {}; for (const c of s.chars) { if (no.has(c)) continue; const k = card(c.code), sick = c.turn === turnN && !k.rush && !(c.kw || []).some(x => /^rush$/i.test(x)); if (c.rested || sick) continue; count[k.name] = (count[k.name] || 0) + 1; attackers.push({ name: k.name + (count[k.name] > 1 ? ' #' + count[k.name] : ''), code: c.code, ...(c.id ? { id: c.id } : {}), power: pow(c), da: k.da, ub: k.ub || c.ub === turnN, blocker: BLOCK(c, s) }); }
+  if (!s.leader.rested) attackers.push({ name: L.name + ' (Leader)', code: s.leader.code, power: pow(s.leader), da: HAS(s.leader, 'Double Attack', s, d, true, turnN), ub: L.ub || s.leader.ub === turnN || HAS(s.leader, 'Unblockable', s, d, true, turnN), leader: true });
+  const no = lockedSet(G, s.chars, side, turnN), stuck = lockedSet(G, d.chars, 3 - side, turnN), count = {}; for (const c of s.chars) { if (no.has(c)) continue; const k = card(c.code), sick = c.turn === turnN && !HAS(c, 'Rush', s, d, true, turnN); if (c.rested || sick) continue; count[k.name] = (count[k.name] || 0) + 1; attackers.push({ name: k.name + (count[k.name] > 1 ? ' #' + count[k.name] : ''), code: c.code, ...(c.id ? { id: c.id } : {}), power: pow(c), da: HAS(c, 'Double Attack', s, d, true, turnN), ub: c.ub === turnN || HAS(c, 'Unblockable', s, d, true, turnN), blocker: BLOCK(c, s, d, turnN + 1) }); }
   const don = s.don.filter(x => !x.rested).length + (s.leader.rested ? 0 : s.leader.don) + s.chars.filter(c => !c.rested && !no.has(c)).reduce((a, c) => a + c.don, 0);
-  const bl = d.chars.filter(c => !c.rested && BLOCK(c, d) && !stuck.has(c)), pool = poolFor(G, f, 3 - side);
+  const bl = d.chars.filter(c => !c.rested && BLOCK(c, d, s, turnN) && !stuck.has(c)), pool = poolFor(G, f, 3 - side);
   const targets = d.chars.map((c, i) => ({ id: i, name: card(c.code).name, code: c.code, power: pow(c), worth: 1 + card(c.code).cost * .25, rested: c.rested })).filter(c => c.rested);
-  return { attackers: attackers.sort((a, b) => b.power - a.power).slice(0, 6), don, leader: pow(d.leader), life: d.life.length, blockers: bl.length, blockerPower: bl.length ? Math.max(...bl.map(pow)) : 0, hand: d.hand.length, defDon: d.don.filter(x => !x.rested).length, ...(shieldOf(d) ? { shield: shieldOf(d) } : {}), tricks: tricks(d), unseen: pool.unseen, types: pool.types, guess: !!pool.guess, trig: pool.trig, targets, trueKnown: d.hand.every(h => h.code) ? classify(d.hand, pool.types) : null };
+  return { attackers: attackers.sort((a, b) => b.power - a.power).slice(0, 6), don, leader: pow(d.leader), life: d.life.length, blockers: bl.length, blockerPower: bl.length ? Math.max(...bl.map(pow)) : 0, hand: d.hand.length, defDon: d.don.filter(x => !x.rested).length, ...(shieldOf(d) ? { shield: shieldOf(d) } : {}), tricks: tricks(d), again: restand(s, d, turnN, s.don.filter(x => !x.rested).length, { no }).filter(e => !e.self).map(e => ({ by: e.by, name: e.name === 'their Leader' ? 'your Leader' : e.name, power: e.power })), unseen: pool.unseen, types: pool.types, guess: !!pool.guess, trig: pool.trig, targets, trueKnown: d.hand.every(h => h.code) ? classify(d.hand, pool.types) : null };
 }
 const pct = v => v >= .995 && v < 1 ? '>99%' : v > 0 && v < .005 ? '<1%' : Math.round(v * 100) + '%';
 
@@ -303,7 +379,7 @@ function review(G, me, progress, opt = {}) {
       const usable = o.attackers.filter(a => { const i = left2.indexOf(a.code); if (i >= 0) { left2.splice(i, 1); return true; } return !a.blocker; }).map(a => a.name);
       let a, sc = null; try { a = E.solveAttack({ ...o, valueDon: vd, valueAttackers: usable, ms: share }); } catch (e) { R.items.push({ kind: 'note', text: e.message }); return; }
       // the line that was really played, using the powers the game showed
-      let odd = false; const plan = T.attacks.filter(x => x.power != null || x.leader).map(x => { const c = card(x.attacker), t = first[3 - me].chars.find(z => z.code === x.target), src = [x.before[me].leader, ...x.before[me].chars].find(z => z.code === x.attacker), said = src ? pow(src) + x.don : c.power + x.don, p = x.power != null ? x.power : said; if (p !== said) odd = true; return { power: p, don: x.don, da: c.da, ub: c.ub || !!src && src.ub === T.n, name: c.name, lead: c.cat === 'L', target: x.leader ? 'Leader' : card(x.target).name, ...(x.leader ? {} : { tp: t ? pow(t) : card(x.target).power, worth: 1 + card(x.target).cost * .25 }) }; });
+      let odd = false; const plan = T.attacks.filter(x => x.power != null || x.leader).map(x => { const c = card(x.attacker), t = first[3 - me].chars.find(z => z.code === x.target), src = [x.before[me].leader, ...x.before[me].chars].find(z => z.code === x.attacker), said = src ? pow(src) + x.don : c.power + x.don, p = x.power != null ? x.power : said; if (p !== said) odd = true; return { power: p, don: x.don, da: src ? HAS(src, 'Double Attack', x.before[me], x.before[3 - me], true, T.n) : c.da, ub: c.ub || !!src && (src.ub === T.n || HAS(src, 'Unblockable', x.before[me], x.before[3 - me], true, T.n)), name: c.name, lead: c.cat === 'L', target: x.leader ? 'Leader' : card(x.target).name, ...(x.leader ? {} : { tp: t ? pow(t) : card(x.target).power, worth: 1 + card(x.target).cost * .25 }) }; });
       try { sc = E.scoreLine(o, plan); } catch (e) { sc = null; }
       const boosted = odd || plan.length > o.attackers.length || T.attacks.some(x => { const w = o.attackers.find(z => z.code === x.attacker); return !w || (x.power != null && x.power > w.power + o.don); });
       // an extra Character that swings ends up rested, so it can be attacked: take that off the value
@@ -323,16 +399,18 @@ function review(G, me, progress, opt = {}) {
     if (!mine && ti >= 2) T.attacks.forEach((x, xi) => {
       const f = x.before, s = f[me], c = card(x.attacker), src = [f[T.owner].leader, ...f[T.owner].chars].find(z => z.code === x.attacker), power = x.power != null ? x.power : src && last && G.winner && G.winner !== me ? pow(src) + x.don : null; if (power == null) return;
       const used = x.counters.reduce((a, z) => a + z.v, 0), tc = s.chars.find(z => z.code === x.target), tgt0 = x.leader ? pow(s.leader) : tc ? pow(tc) : card(x.target).power, tgt = x.defPower != null && !x.blocked ? Math.min(tgt0, x.defPower - used) : tgt0, need = power - tgt + 1;
-      if (need <= 0) return; const pool = poolFor(G, f, me), usable = s.hand.map(z => evOK(z.code, s, x.leader ? 'L' : 'C') ? z : { ...z, code: '' }), known = classify(usable, pool.types), bl = s.chars.filter(z => !z.rested && BLOCK(z, s) && z.code !== x.target && !(x.held || []).includes(z.code));
-      const nogo = lockedSet(G, f[T.owner].chars, T.owner, T.n), later = f[T.owner].chars.filter(z => !z.rested && !nogo.has(z) && (z.id == null || z.id !== x.id) && (z.id != null || z.code !== x.attacker) && (z.turn !== T.n || card(z.code).rush)).map(z => ({ name: card(z.code).name, power: pow(z), da: card(z.code).da, ub: card(z.code).ub })); if (!f[T.owner].leader.rested && x.attacker !== f[T.owner].leader.code) later.push({ name: 'their Leader', power: pow(f[T.owner].leader) });
-      let d = Math.max(0, f[T.owner].don.filter(z => !z.rested).length); later.sort((a, b) => a.power - b.power); const bare = later.map(z => ({ ...z })), aim = pow(s.leader); for (const z of later.slice().reverse()) { const q = Math.max(0, aim - z.power); if (q && q <= d) { z.power += q; d -= q; } } const up = later.filter(z => z.power >= aim); for (let i = 0; d > 0 && up.length; i++, d--) up[i % up.length].power++;
-      const cur = { power, da: c.da, ub: c.ub || !!src && src.ub === T.n, ...(x.leader ? {} : { tp: tgt, worth: 1 + card(x.target).cost * .25 }) };
+      if (need <= 0) return; const pool = poolFor(G, f, me), usable = s.hand.map(z => evOK(z.code, s, x.leader ? 'L' : 'C') ? z : { ...z, code: '' }), known = classify(usable, pool.types), bl = s.chars.filter(z => !z.rested && BLOCK(z, s, f[T.owner], T.n) && z.code !== x.target && !(x.held || []).includes(z.code));
+      const nogo = lockedSet(G, f[T.owner].chars, T.owner, T.n), later = f[T.owner].chars.filter(z => !z.rested && !nogo.has(z) && (z.id == null || z.id !== x.id) && (z.id != null || z.code !== x.attacker) && (z.turn !== T.n || HAS(z, 'Rush', f[T.owner], s, true, T.n))).map(z => ({ name: card(z.code).name, power: pow(z), da: HAS(z, 'Double Attack', f[T.owner], s, true, T.n), ub: z.ub === T.n || HAS(z, 'Unblockable', f[T.owner], s, true, T.n) })); if (!f[T.owner].leader.rested && x.attacker !== f[T.owner].leader.code) later.push({ name: 'their Leader', power: pow(f[T.owner].leader) });
+      let d = Math.max(0, f[T.owner].don.filter(z => !z.rested).length); // swings that an effect on their side can still add
+      const again = restand(f[T.owner], s, T.n, d, { no: nogo, battle: !x.leader && x.attacker }).filter(e => !e.self || e.z.id != null && e.z.id === x.id || e.z.code === x.attacker || !e.z.rested); if (x.again && src && !again.some(e => e.z === src)) again.push({ by: c.name, self: true, name: c.name, power: pow(src), da: HAS(src, 'Double Attack', f[T.owner], s, true, T.n), ub: false, rest: 0 });
+      for (const e of again) { later.push({ name: e.name, power: e.power, da: e.da, ub: e.ub, again: e.by }); d = Math.max(0, d - e.rest); } later.sort((a, b) => a.power - b.power); const bare = later.map(z => ({ ...z })), aim = pow(s.leader); for (const z of later.slice().reverse()) { const q = Math.max(0, aim - z.power); if (q && q <= d) { z.power += q; d -= q; } } const up = later.filter(z => z.power >= aim); for (let i = 0; d > 0 && up.length; i++, d--) up[i % up.length].power++;
+      const cur = { power, da: src ? HAS(src, 'Double Attack', f[T.owner], s, true, T.n) : c.da, ub: c.ub || !!src && (src.ub === T.n || HAS(src, 'Unblockable', f[T.owner], s, true, T.n)), ...(x.leader ? {} : { tp: tgt, worth: 1 + card(x.target).cost * .25 }) };
       const o = { leader: x.leader ? tgt : pow(s.leader), life: s.life.length, blockers: bl.length, blockerPower: bl.length ? Math.max(...bl.map(pow)) : 0, known, unseen: pool.unseen - s.hand.length, types: pool.types.map((t, i) => [t[0], t[1], Math.max(0, t[2] - known[i])]), defDon: s.don.filter(z => !z.rested).length, ...(shieldOf(s) && (x.leader || /Straw Hat Crew/.test(card(x.target).types || '')) ? { shield: shieldOf(s) } : {}), tricks: tricks(s) };
       let opt, flat = null; try { opt = E.solveDefense(o, [cur, ...later.filter(z => z.power >= o.leader).slice(0, 5)]); flat = E.solveDefense(o, [cur, ...bare.filter(z => z.power >= o.leader).slice(0, 5)]); } catch (e) { if (!opt) return; }
       // with the swings that really came after this one (hindsight, used only as labelled extra evidence)
       let hind = null; const real = T.attacks.slice(xi + 1).filter(z => z.leader && z.power != null).map(z => ({ power: z.power, da: card(z.attacker).da, ub: card(z.attacker).ub })); try { hind = E.solveDefense(o, [cur, ...real]); } catch (e) { }
       // stopped with nothing spent, or with more defence than the counters explain: a card effect did the work
-      const helped = (x.result === 'stopped' && !x.blocked && used < need) || !!(x.blocked && !card(x.blocked).blocker && !s.chars.some(z => z.code === x.blocked && BLOCK(z, s))), shieldOK = !!o.shield, did = x.counters.length ? 'counter' : x.blocked ? 'block' : helped ? 'effect' : 'take';
+      const helped = (x.result === 'stopped' && !x.blocked && used < need) || !!(x.blocked && !card(x.blocked).blocker && !s.chars.some(z => z.code === x.blocked && BLOCK(z, s, f[T.owner], T.n))), shieldOK = !!o.shield, did = x.counters.length ? 'counter' : x.blocked ? 'block' : helped ? 'effect' : 'take';
       const pick = L => did === 'counter' ? L.filter(z => z.k === 'counter').map(z => ({ z, v: z.use.reduce((a, u, i) => a + u * pool.types[i][0], 0), n: z.use.reduce((a, u) => a + u, 0) })).sort((a, b) => Math.abs(a.v - used) + Math.abs(a.n - x.counters.length) - Math.abs(b.v - used) - Math.abs(b.n - x.counters.length))[0]?.z : L.find(z => z.k === did), mineOpt = pick(opt) || (helped && shieldOK ? opt.find(z => z.k === 'counter' && z.use.every(u => !u)) : undefined);
       const best = opt[0]; if (!best) return; const over = did === 'counter' && !x.blocked && x.result === 'stopped' && x.defPower != null ? Math.max(0, x.defPower - power - 1) : 0; if (over && used > need) { out.leaks.over += Math.min(over, used - need); out.leaks.overN++; }
       // the recommended answer is held to the same test in each view: their DON!! on the swings, no DON!! on them, and what really came
@@ -345,6 +423,6 @@ function review(G, me, progress, opt = {}) {
   });
   out.key = out.moments.filter(m => m.weight > 0).sort((a, b) => b.weight - a.weight).slice(0, 3); out.ms = Date.now() - t0; return out;
 }
-const api = { loadCards, card, DB, parseSim, parseOplay, parseAny, attackPos, lockedSet, poolFor, reserve, typeOf, BLOCK, trace, health, review, pct, pow };
+const api = { loadCards, card, DB, parseSim, parseOplay, parseAny, attackPos, lockedSet, poolFor, reserve, typeOf, BLOCK, HAS, statics, stands, restand, conds, trace, health, review, pct, pow };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Games = api;
 })(typeof self !== 'undefined' ? self : this);

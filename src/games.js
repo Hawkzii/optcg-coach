@@ -30,11 +30,33 @@ function health(G) {
   return null;
 }
 
+/* What a readable line of the log means for someone watching: k is the kind of play, c the card it is about. Lines that say nothing new are skipped. */
+function frameOf(b, who) {
+  const say = b.replace(/\s*\[[A-Z0-9]+-\d+\]/g, ''), code = (/\[([A-Z0-9]+-\d+)\]/.exec(b) || [])[1] || null; let m;
+  if (!who) { if (/ hit for \d+ damage/i.test(b)) return { k: 'hit', t: say, c: code }; if (/^Attack Fails/.test(b)) return { k: 'fail', t: 'The attack is stopped', c: null }; if (/\]\[-?\d+\] vs .*\]\[-?\d+\]/.test(b)) return { k: 'clash', t: b.replace(/ \[[A-Z0-9-]+\]\[(-?\d+)\]/g, ' ($1)'), c: code }; if (/Destroyed/.test(b)) return { k: 'ko', t: say, c: code }; return null; }
+  if (/^(?:Hand|Board|Trash|Life): |^Leader is |^Chose to go |^Mulligan$|^Hand before|^Draw \d+ Card$|^Forcing opponent|^Placing Cards|^Version|is no longer blocked|: Draw \d+ Card$/i.test(b)) return null;
+  if (/^Hand after Mulligan/i.test(b)) return { k: 'open', t: 'Opening hand', c: null }; if (b === 'End Turn') return { k: 'end', t: 'Ends the turn', c: null };
+  if (m = /^Draw (\d+) Don$/.exec(b)) return { k: 'don', t: `Takes ${m[1]} DON!!`, c: null }; if (/^Drew card from deck: /.test(b)) return { k: 'draw', t: 'Draws ' + say.slice(21), c: code };
+  if (/^Deploy /.test(b)) return { k: 'play', t: 'Plays ' + say.slice(7), c: code }; if (m = /^Attach (\d+)( Rested)? Don to (.*?)(?: \(\d+ Total\))?$/.exec(say)) return { k: 'give', t: `Gives ${m[1]} DON!! to ${m[3]}`, c: code };
+  if (/ attacking /.test(b)) return { k: 'attack', t: say.replace(' attacking ', ' attacks '), c: code }; if (/ Blocks/.test(b)) return { k: 'block', t: say.replace(/ Blocks.*/, ' blocks'), c: code }; if (m = /^Discard (.*?) for Counter (\d+)/.exec(say)) return { k: 'counter', t: `Counters with ${m[1]}, +${m[2]}`, c: code };
+  if (/Activate Trigger\s*$/.test(b)) return { k: 'trigger', t: say.replace(/:? Activate Trigger\s*$/, '') + ': Trigger', c: code }; if (/Activate Counter/.test(b)) return { k: 'counter', t: 'Counters with ' + say.replace(/:? Activate Counter.*/, ''), c: code }; if (/Destroyed/.test(b)) return { k: 'ko', t: say.replace('Destroyed', 'is K.O.\u2019d'), c: code };
+  if (/Concedes!/.test(b)) return { k: 'concede', t: 'Concedes', c: null }; return code ? { k: 'effect', t: say.replace(/\bDon\b/g, 'DON!!'), c: code } : null;
+}
+
 /* ---------- OPTCG Sim combat log ---------- */
-function parseSim(text) {
+function parseSim(text, opt) {
   const mkSide = () => ({ leader: { code: '', don: 0, rested: false, delta: 0 }, chars: [], hand: [], life: [], don: [], donDeck: 10, trash: [], stage: [], deck: 50 });
   const S = { 1: mkSide(), 2: mkSide() }, G = { source: 'OPTCG Sim', names: { 1: 'You', 2: 'Opponent' }, leaders: {}, turns: [], seen: { 1: [], 2: [] }, checks: 0, misses: 0, winner: null, locks: [], strange: 0, lost: 0 };
   let headers = 0, turn = null, tn = 0, atk = null, combat = null, active = null, entered = 0; const seenIds = { 1: new Map(), 2: new Map() };
+  /* for the replay: one picture of the whole table after every readable line, once the moves that belong to it are done */
+  const rec = opt && opt.frames ? (G.frames = [], { w: null, combat: null }) : null;
+  const fight = () => { const x = atk; if (!x || x.shown) return null; const d = S[3 - x.by], b = x.blocked && [...d.chars].reverse().find(c => c.code === x.blocked); if (x.result) x.shown = true; return { by: x.by, a: x.attacker === S[x.by].leader.code && !x.aid ? 'L' : x.aid || x.attacker, t: b ? b.id || b.code : x.leader ? 'L' : x.tid || x.target, p: x.power, d: x.defPower, add: x.counters.reduce((q, c) => q + c.v, 0), r: x.result || null }; };
+  /* most moves are written just before their line and a few just after: which ones still belong to the line that was read last */
+  const owns = (w, f) => { if (w.q <= 0) return false; const don = f[3] === 'Don', fz = +f[4], tz = +f[6], b = w.b, ok = /Attach \d/.test(b) ? don && tz === 9 : /Rest \d+ Don/.test(b) ? don && fz === tz : /Remaining Cards/.test(b) ? fz === 0 : /top of Life/.test(b) ? tz === 3 : /Life to Hand|hit for \d/.test(b) ? fz === 3 : !don && f[3] === w.c2; if (ok) w.q--; return ok; };
+  const shot = () => {
+    if (!rec || !rec.w) return; const w = rec.w, F = G.frames, prev = F[F.length - 1], n = w.at ? w.at.n : 0; rec.w = null; if (!n && w.k !== 'open') return; const x = { n, o: w.at ? w.at.owner : 0, who: w.who, k: w.k, t: w.t, c: w.c, x: fight(), s: w.s || snap() };
+    if (prev && (prev.k === 'clash' && /^(?:hit|fail|ko)$/.test(w.k))) { x.t = prev.t + '. ' + x.t; F.pop(); } else if (prev && w.k === 'open' && prev.k === 'open') F.pop(); F.push(x);
+  };
   const lines = text.split(/\r?\n/);
   const starts = lines.map((l, i) => l.startsWith('RZ1|HDR') ? i : -1).filter(i => i >= 0); let from = 0; if (starts.length > 1) { from = starts[starts.length - 1]; G.multi = starts.length; }
   const list = (s, z) => z === 1 ? s.hand : z === 2 ? s.chars : z === 3 ? s.life : z === 6 ? s.trash : z === 7 ? s.stage : null;
@@ -69,7 +91,7 @@ function parseSim(text) {
       if (f[1] === 'CHK') { const s = S[f[3]]; if (!s) continue; G.checks++; const d = s.leader.don + s.chars.reduce((a, c) => a + c.don, 0); if (s.hand.length !== +f[5] || s.chars.length !== +f[6] || s.life.length !== +f[7] || s.don.length !== +f[9] || d !== +f[13]) G.misses++; continue; }
       if (f[1] === 'COMBAT') { combat = { a: f[4], t: f[5] }; continue; }
       if (!/^\d+$/.test(f[1])) continue;
-      const o = +f[2], s = S[o], code = f[3], fz = +f[4], fs = +f[5], tz = +f[6], ts = +f[7], rested = f[10] === '1', delta = (+f[11] || 0) / 1000, id = f[13]; if (!s) continue;
+      const o = +f[2], s = S[o], code = f[3], fz = +f[4], fs = +f[5], tz = +f[6], ts = +f[7]; if (rec && rec.w && !rec.w.s && s && !owns(rec.w, f)) rec.w.s = snap(); const rested = f[10] === '1', delta = (+f[11] || 0) / 1000, id = f[13]; if (!s) continue;
       if (id && code && code !== 'Don' && fz !== 8) seenIds[o].set(id, code);
       if (code === 'Don') {
         const holder = z => { const k = Math.floor(z / 100); return z >= 9900 ? s.leader : s.chars[k]; };
@@ -88,9 +110,12 @@ function parseSim(text) {
     }
     const t = strip(L).trim(); if (!t) continue; m = LINE.exec(t) || LINE2.exec(t); const who = m ? nameOwner(m[1]) : null, body = m && who ? m[2] : t;
     if (m && !who && /#\d+$/.test(m[1])) { G.strange++; continue; }
+    if (rec) {
+      const e = frameOf(body, who); if (e) { shot(); const all = body.match(/\[([A-Z0-9]+-\d+)\]/g) || []; rec.w = { ...e, b: body, c2: all.length ? all[all.length - 1].slice(1, -1) : null, q: +(/(?:Attach|Rest|Trash|hit for) (\d+)/.exec(body) || [0, 1])[1], who: who || (atk ? atk.by : turn ? turn.owner : 1), at: turn }; }
+    }
     if (who) { m = /^Hand (before|after) Mulligan: \[(.*?)\]/i.exec(body); if (m) { const h = m[2].split(',').map(x => x.trim()).filter(x => DB[x]); (G.opening ??= {})[who] = { ...(G.opening[who] || {}), [m[1].toLowerCase()]: h }; continue; } if (/\bActivate Trigger\s*$/.test(body)) { (G.triggers ??= { 1: 0, 2: 0 })[who]++; } }
     if (who) { m = /^Chose to go (First|Second)/.exec(body); if (m) { G.first = m[1] === 'First' ? who : 3 - who; continue; } }
-    if (who && /^Draw \d+ (Don|Card)$/.test(body) && (!turn || (turn.end && who !== turn.owner))) begin(who);
+    if (who && /^Draw \d+ (Don|Card)$/.test(body) && (!turn || (turn.end && who !== turn.owner))) { begin(who); if (rec && rec.w && (/Don$/.test(body) || rec.w.k === 'draw' && rec.w.who === who)) rec.w.at = turn; }
     if (who && turn && who === turn.owner && /^Draw \d+ Card$/.test(body) && !turn.start && !turn.acts.length) turn.start0 = snap();
     if (who && turn && who === turn.owner && /^Draw \d+ Don$/.test(body) && !turn.start) { turn.start = snap(); continue; }
     if (who && turn && who === turn.owner && !turn.end) { if (m = /^Deploy .*\[([A-Z0-9]+-\d+)\]$/.exec(body)) turn.acts.push('P:' + m[1]); else if (m = /^Attach (\d+)(?: Rested)? Don to .*\[([A-Z0-9]+-\d+)\]$/.exec(body)) for (let q = 0; q < +m[1]; q++) turn.acts.push('D:' + (m[2] === S[who].leader.code ? 'L' : m[2])); else if ((m = /^[^:\[]*\[([A-Z0-9]+-\d+)\]: /.exec(body)) && card(m[1]).cat !== 'E' && /\[Activate: Main\]/.test(card(m[1]).text) && !(atk && !atk.result && /When Attacking/.test(card(m[1]).text))) {
@@ -100,7 +125,7 @@ function parseSim(text) {
       } else if ((m = /^[^:\[]*\[([A-Z0-9]+-\d+)\]: /.exec(body)) && card(m[1]).cat === 'E' && turn.acts.filter(x => x === 'P:' + m[1]).length < (turn.used && turn.used[m[1]] || 0)) turn.acts.push('P:' + m[1]); }
     // effects that stand cards or DON!! back up at the end of the turn: keep the board from just before them
     if (who && turn && !turn.end && who === turn.owner && body !== 'End Turn' && !/^(Hand|Board|Trash|Life): /.test(body)) { const z = /^[^\[]*\[([A-Z0-9]+-\d+)\]: (?:Activate \d+ Don|Set .* to Active)/.exec(body); if (z && /\[End of Your Turn\]/.test(card(z[1]).text || '')) turn.main = turn.main || snap(); else turn.main = null; }
-    if (body === 'End Turn') { if (!turn || turn.end) begin(who); if (!turn.start) turn.start = turn.start0 || null; turn.end = snap(); if (!turn.main) turn.main = turn.end; turn.done = true; atk = null; continue; }
+    if (body === 'End Turn') { if (!turn || turn.end) { begin(who); if (rec && rec.w) rec.w.at = turn; } if (!turn.start) turn.start = turn.start0 || null; turn.end = snap(); if (!turn.main) turn.main = turn.end; turn.done = true; atk = null; continue; }
     if (who && !G.checks && (m = /^Life: (\d+)/.exec(body))) { const lf = S[who].life; while (lf.length > +m[1]) lf.shift(); while (lf.length < +m[1]) lf.push({ code: '' }); G.lifeRead = true; continue; }
     if (who && !lifeMoves && (m = /^Hand: \[(.*)\]/.exec(body))) { S[who].hand = m[1].split(',').map(c => c.trim()).filter(Boolean).map(code => ({ code })); continue; }
     if (/^(Hand|Board|Trash|Life): /.test(body)) continue;
@@ -110,7 +135,7 @@ function parseSim(text) {
     if (turn && who && /^(Deploy|Attach|Discard|Draw|Drew|Trash|.*: )/.test(body) && turn.log.length < 60) turn.log.push((who === 1 ? 'You: ' : 'Opp: ') + body.replace(/\s*\[([A-Z0-9]+-\d+)\]/g, ' ($1)'));
     if (turn && (m = /: Rest .*?\[([A-Z0-9]+-\d+)\]$/.exec(body))) for (const o of [3 - who, who]) { const c = S[o] && S[o].chars.find(x => x.code === m[1] && !x.rested); if (c) { c.rested = true; break; } }
     m = /^(.*?) \[([A-Z0-9-]+)\] attacking (.*?) \[([A-Z0-9-]+)\]/.exec(body);
-    if (m && who && turn) { const s = S[who], d = S[3 - who], cid = combat && combat.a, a = m[2] === s.leader.code ? s.leader : cid && s.chars.find(c => c.id === cid && c.code === m[2]) || s.chars.find(c => c.code === m[2] && c.rested) || s.chars.find(c => c.code === m[2]); const f = snap(); atk = { by: who, id: a && a.id, attacker: m[2], target: m[4], leader: m[4] === d.leader.code, don: a ? a.don : 0, before: f, counters: [], blocked: null, result: null }; if (a === s.leader) f[who].leader.rested = false; else if (a) { f[who].chars[s.chars.indexOf(a)].rested = false; } if (!atk.leader) { const z = combat ? d.chars.findIndex(c => c.id === combat.t && c.code === m[4]) : -1, i = z >= 0 ? z : d.chars.findIndex(c => c.code === m[4] && c.rested), j = i < 0 ? d.chars.findIndex(c => c.code === m[4]) : i; if (j >= 0) { d.chars[j].rested = true; f[3 - who].chars[j].rested = true; } } if (a) a.rested = true; else G.lost++; if (who === turn.owner) turn.acts.push('S:' + (a === s.leader ? 'L' : m[2]) + '>' + (atk.leader ? 'L' : m[4])); turn.attacks.push(atk); combat = null; continue; }
+    if (m && who && turn) { const s = S[who], d = S[3 - who], cid = combat && combat.a, a = m[2] === s.leader.code ? s.leader : cid && s.chars.find(c => c.id === cid && c.code === m[2]) || s.chars.find(c => c.code === m[2] && c.rested) || s.chars.find(c => c.code === m[2]); const f = snap(); atk = { by: who, id: a && a.id, attacker: m[2], target: m[4], leader: m[4] === d.leader.code, don: a ? a.don : 0, before: f, counters: [], blocked: null, result: null, ...(rec ? { aid: a && a !== s.leader ? a.id || a.code : null } : null) }; if (a === s.leader) f[who].leader.rested = false; else if (a) { f[who].chars[s.chars.indexOf(a)].rested = false; } if (!atk.leader) { const z = combat ? d.chars.findIndex(c => c.id === combat.t && c.code === m[4]) : -1, i = z >= 0 ? z : d.chars.findIndex(c => c.code === m[4] && c.rested), j = i < 0 ? d.chars.findIndex(c => c.code === m[4]) : i; if (j >= 0) { if (rec) atk.tid = d.chars[j].id; d.chars[j].rested = true; f[3 - who].chars[j].rested = true; } } if (a) a.rested = true; else G.lost++; if (who === turn.owner) turn.acts.push('S:' + (a === s.leader ? 'L' : m[2]) + '>' + (atk.leader ? 'L' : m[4])); turn.attacks.push(atk); combat = null; continue; }
     if (atk) {
       if (m = /^Discard (.*?) \[([A-Z0-9-]+)\] for Counter (\d+)/.exec(body)) { atk.counters.push({ code: m[2], v: +m[3] / 1000 }); continue; }
       if (m = /\[([A-Z0-9-]+)\]:? Activate Counter/.exec(body)) { atk.counters.push({ code: m[1], v: card(m[1]).ev || 0, event: true }); continue; }
@@ -122,6 +147,7 @@ function parseSim(text) {
     }
     if (/Concedes!/.test(body) && who) { G.winner = G.winner || 3 - who; G.reason = G.reason || 'concede'; }
   }
+  if (rec) { shot(); if (G.frames.length) G.frames.push({ ...G.frames[G.frames.length - 1], k: 'over', t: '', c: null, x: null, who: G.winner || 1 }); }
   for (const t of G.turns) if (!t.start) t.start = t.start0 || null;
   for (const o of [1, 2]) { G.seen[o] = [...seenIds[o].values()]; if (!G.seen[o].length) { const s = S[o]; G.seen[o] = [...s.hand, ...s.chars, ...s.trash, ...s.life].map(x => x.code).filter(Boolean); } if (!G.leaders[o]) G.leaders[o] = S[o].leader.code; }
   { const lt = G.turns[G.turns.length - 1], la = lt && lt.attacks[lt.attacks.length - 1]; if (G.winner == null && la && la.leader && la.result === 'hit' && la.before[3 - la.by].life.length === 0) { G.winner = la.by; G.reason = 'win'; } }
@@ -129,7 +155,7 @@ function parseSim(text) {
 }
 
 /* ---------- OPlayTCG replay file (oplay-replays/1) ---------- */
-function parseOplay(j) {
+function parseOplay(j, opt) {
   if (!j || !Array.isArray(j.states) || !j.states.length) throw new Error('That file has no board states in it.');
   const me = j.viewSeat === 1 ? 1 : 0, key = seat => seat === me ? 1 : 2, last = j.states[j.states.length - 1];
   const G = { source: 'OPlayTCG', names: { 1: (j.playerNames || [])[me] || 'You', 2: (j.playerNames || [])[1 - me] || 'Opponent' }, leaders: {}, turns: [], seen: { 1: [], 2: [] }, checks: 0, misses: 0, winner: null, id: j.matchId };
@@ -140,7 +166,16 @@ function parseOplay(j) {
     const L = g(p.leaderInstanceId), one = id => ({ id, code: code(id), rested: g(id).orientation === 'rested', delta: mods(g(id)), don: (g(id).attachedDon || []).length, turn: g(id).enteredTurn ?? -9, kw: g(id).grantedKeywords || [] });
     out[key(seat)] = { leader: { code: code(p.leaderInstanceId) || ((j.record || {}).decks || {})[seat]?.leader || '', don: (L.attachedDon || []).length, rested: L.orientation === 'rested', delta: mods(L), id: p.leaderInstanceId }, chars: (p.characters || []).map(one), hand: (p.hand || []).map(one), life: (p.life || []).map(one), don: (p.costArea || []).map(id => ({ rested: g(id).orientation === 'rested' })), donDeck: (p.donDeck || []).length, trash: (p.trash || []).map(one), stage: p.stage ? [one(p.stage)] : [], deck: (p.deck || []).length };
   } return out; };
-  let turn = null, atk = null, prev = null, prevAct = [];
+  let turn = null, atk = null, prev = null, prevAct = [], acts = 0, fought = null; if (opt && opt.frames) G.frames = [];
+  /* for the replay: every state that changed something, named after what changed */
+  const film = (f, o, was) => {
+    const F = G.frames; if (!F || !turn) return; const nm = c => card(c).name, x = turn.attacks[turn.attacks.length - 1], live = x && fought !== x ? { by: x.by, a: x.id === f[x.by].leader.id ? 'L' : x.id, t: x.leader && !x.blocked ? 'L' : (x.blocked && (f[3 - x.by].chars.find(c => c.code === x.blocked) || {}).id) || x.tid, p: x.result ? x.power : null, d: x.result ? x.defPower : null, add: x.counters.reduce((a, c) => a + c.v, 0), r: x.result } : null; if (x && x.result) fought = x;
+    const N = turn.acts.slice(acts), push = (k, t, c, who) => F.push({ n: turn.n, o, who: who || o, k, t, c: c || null, x: live, s: f }); acts = turn.acts.length;
+    if (!was || was.turn !== turn) { push('draw', turn.n === 1 && !F.length ? 'The match starts' : 'Starts the turn'); return; } if (x && x.result && live) { push(x.result === 'hit' ? 'hit' : x.result === 'ko' ? 'ko' : 'fail', `${nm(x.attacker)} (${Math.round((x.power || 0) * 1000)}) against ${nm(x.blocked || x.target)} (${Math.round((x.defPower || 0) * 1000)}): ${x.result === 'hit' ? 'it hits' : x.result === 'ko' ? 'K.O.' : 'stopped'}`, x.attacker); return; }
+    if (N.length) { const a = N[N.length - 1], k = a[0], [p, q] = a.slice(2).split('>'), w = c => nm(c === 'L' ? f[k === 'S' && c === q && p !== c ? 3 - o : o].leader.code : c); push({ P: 'play', D: 'give', A: 'effect', S: 'attack' }[k] || 'effect', k === 'P' ? 'Plays ' + w(p) : k === 'D' ? 'Gives DON!! to ' + w(p) : k === 'A' ? 'Uses ' + w(p) : `${w(p)} attacks ${q === 'L' ? nm(f[3 - o].leader.code) : nm(q)}`, p === 'L' ? f[o].leader.code : p); return; }
+    const A = was.f, sig = z => JSON.stringify([1, 2].map(s => [z[s].leader, z[s].chars, z[s].stage, z[s].hand.map(c => c.id), z[s].life.length, z[s].don, z[s].trash.length])); if (sig(A) === sig(f)) return;
+    for (const s of [o, 3 - o]) { const got = f[s].hand.filter(c => !A[s].hand.some(h => h.id === c.id)), lost = f[s].trash.filter(c => A[s].hand.some(h => h.id === c.id)); if (lost.length && live && s !== live.by) return push('counter', 'Counters with ' + lost.map(c => nm(c.code)).join(' and '), lost[0].code, s); if (got.length) return push('draw', got.every(c => c.code) ? 'Draws ' + got.map(c => nm(c.code)).join(' and ') : 'Draws ' + (got.length > 1 ? got.length + ' cards' : 'a card'), got[0].code, s); if (f[s].don.length + f[s].donDeck !== A[s].don.length + A[s].donDeck || f[s].don.length > A[s].don.length) return push('don', 'Takes DON!!', null, s); } push('effect', 'The board changes', null);
+  };
   const pw = (f, side, id) => { const s = f[side], x = s.leader.id === id ? s.leader : s.chars.find(c => c.id === id); return x ? { x, p: card(x.code).power + x.delta } : null; };
   j.states.forEach(st => {
     if (!st || !st.players) return; const f = conv(st), o = key(st.turnPlayer);
@@ -163,17 +198,18 @@ function parseOplay(j) {
       const D = f[3 - o]; for (const id of atk.hand0.slice()) { const c = D.trash.find(x => x.id === id); if (c) { atk.hand0 = atk.hand0.filter(x => x !== id); const k = card(c.code); atk.counters.push({ code: c.code, v: k.cat === 'E' ? k.ev || 0 : k.counter, event: k.cat === 'E' }); } }
       if (!b) { atk.result = D.life.length < atk.life0 ? 'hit' : !atk.leader && !D.chars.some(c => c.id === atk.tid) ? 'ko' : 'stopped'; if (st.result && st.result.kind === 'win' && key(st.result.winner) === o && atk.leader) atk.result = 'hit'; atk = null; }
     }
-    prev = f; prevAct = st.activatedThisTurn || [];
+    if (G.frames) { film(f, o, film.was); film.was = { f, turn }; } prev = f; prevAct = st.activatedThisTurn || [];
   });
+  if (G.frames && G.frames.length) { const l = G.frames[G.frames.length - 1]; G.frames.push({ ...l, k: 'over', t: '', c: null, x: null }); }
   if (turn) turn.end = prev; const fin = conv(last); G.leaders = { 1: fin[1].leader.code, 2: fin[2].leader.code }; G.first = last.firstPlayer == null ? null : key(last.firstPlayer);
   if (last.result && last.result.kind === 'win') { G.winner = key(last.result.winner); G.reason = last.result.reason || ''; } G.cut = G.winner == null;
   for (const seat of [0, 1]) { const d = ((j.record || {}).decks || {})[seat]; G.seen[key(seat)] = d && d.deck && d.deck.length ? d.deck.map(x => typeof x === 'string' ? x : x.code).filter(Boolean) : Object.values(last.instances || {}).filter(i => i.owner === seat && i.code && i.code !== 'DON' && i.code !== 'hidden' && i.instanceId !== last.players[seat].leaderInstanceId).map(i => i.code); }
   G.unread = health(G); return G;
 }
 
-function parseAny(text) {
-  const t = text.trim(); if (t[0] === '{') { const j = JSON.parse(t); if (j.states) return parseOplay(j); throw new Error('This JSON is not an OPlayTCG replay export.'); }
-  if (/RZ1\|/.test(t)) return parseSim(text); return null;
+function parseAny(text, opt) {
+  const t = text.trim(); if (t[0] === '{') { const j = JSON.parse(t); if (j.states) return parseOplay(j, opt); throw new Error('This JSON is not an OPlayTCG replay export.'); }
+  if (/RZ1\|/.test(t)) return parseSim(text, opt); return null;
 }
 
 /* ---------- positions ---------- */

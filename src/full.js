@@ -1,0 +1,81 @@
+/* Whole-turn lines on the full rules engine (open-optcg, MIT). Every line is played out to the end of the game many
+   times with the hidden cards reshuffled. Both sides are played by the engine's rules-based AI. */
+(function (root) {
+'use strict';
+const node = typeof module !== 'undefined' && module.exports, O = node ? {} : (root.OPE || {}), G = node ? require('./games.js') : root.Games;
+let id = 0; const nid = p => p + (++id);
+function rng(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+function snapshot(g, T) {
+  const f = T.start, stuck = G.lockedSet(g, f[T.owner].chars, T.owner, T.n), side = n => { const s = f[n], own = T.owner === n, fc = c => ({ id: nid('c'), cardNumber: c.code, rested: !!c.rested, don: c.don || 0, ...(c.delta ? { power: (G.card(c.code).power + c.delta + (own ? c.don || 0 : 0)) * 1000 } : {}) });
+    const deck = g.seen[n].filter(Boolean).slice(0, 50), b = deck.length; if (b) for (let i = 0; deck.length < 50; i++) deck.push(deck[i % b]);
+    return { ...(b ? { deckList: deck } : {}), leader: fc(s.leader), hand: s.hand.every(c => c.code) ? s.hand.map(c => ({ id: nid('h'), cardNumber: c.code })) : s.hand.length, characters: s.chars.map(c => ({ ...fc(c), playedThisTurn: c.turn === T.n, ...(own && stuck.has(c) ? { [stuck.get(c) ? 'cannotRestUntilTurn' : 'cannotAttackUntilTurn']: T.n } : {}) })), stage: s.stage[0] ? { id: nid('s'), cardNumber: s.stage[0].code, rested: !!s.stage[0].rested } : null, trash: s.trash.filter(c => c.code).map(c => ({ id: nid('t'), cardNumber: c.code })), life: s.life.length, deckCount: s.deck, don: { active: s.don.filter(d => !d.rested).length, rested: s.don.filter(d => d.rested).length } }; };
+  const seat = 'p' + T.owner; return { version: 1, turn: T.n, turnPlayer: seat, seat, step: { kind: 'main' }, ...(g.first ? { first: 'p' + g.first } : {}), players: { p1: side(1), p2: side(2) } };
+}
+/* reshuffle what the player at `seat` can't see: their own life and deck, and the other side's hand, life and deck */
+function reshuffle(st, seat, R) {
+  const s = structuredClone(st), mix = zones => { const all = zones.flat(); for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)), t = all[i].cardNumber; all[i].cardNumber = all[j].cardNumber; all[j].cardNumber = t; } };
+  const me = s.players[seat], op = s.players[seat === 'p1' ? 'p2' : 'p1'], hid = z => z.filter(c => !c.faceUp); mix([hid(me.life), me.deck]); mix([op.hand, hid(op.life), op.deck]); return s;
+}
+const codeOf = (st, i) => { if (/^p[12]-leader$/.test(i)) return 'L'; for (const p of ['p1', 'p2']) { const P = st.players[p]; for (const z of [P.board, P.hand, P.stage ? [P.stage] : []]) { const c = z.find(x => x.instanceId === i); if (c) return c.cardNumber; } } return '?'; };
+const sig = (st, a) => a.type === 'play-card' ? 'P:' + codeOf(st, a.cardInstanceId) : a.type === 'attach-don' ? 'D:' + codeOf(st, a.targetInstanceId) : a.type === 'activate-main' ? 'A:' + (/-leader$/.test(a.sourceInstanceId) ? 'L' : a.sourceCardNumber) : a.type === 'attack' ? 'S:' + codeOf(st, a.attackerInstanceId) + '>' + codeOf(st, a.targetInstanceId) : null;
+const act = (s, a) => O.applyAction(s, { ...a, revision: s.revision }).state;
+const mine = (s, seat, turn) => s.phase === 'main' && s.activePlayer === seat && s.turnPlayerId === seat && s.turn === turn;
+const agents = st => ({ p1: new O.local.RegistryRulesAgent(st.players.p1.leaderCardNumber), p2: new O.local.RegistryRulesAgent(st.players.p2.leaderCardNumber) });
+const choose = (ag, s) => ag[s.activePlayer].chooseAction(O.observe(s, s.activePlayer));
+
+/* write one possible turn: mostly the AI's choice, sometimes a different legal move */
+async function draft(st, seat, ag, R, wild, prefix = []) {
+  let s = st, plan = [], n = 0, i = 0; const turn = st.turn;
+  while (s.phase !== 'finished' && s.turn === turn && s.turnPlayerId === seat && n++ < 220) {
+    let a = await choose(ag, s);
+    const la = mine(s, seat, turn) ? O.getLegalActions(s, seat) : null; if (la && la.some(x => x.type === 'pass') && !la.some(x => x.type === 'resolve-effect')) { let w = null; while (i < prefix.length && !w) w = la.find(x => sig(s, x) === prefix[i++]); if (w) a = w; else if (R() < wild) { const alt = la.filter(x => x.type !== 'pass' || R() < .15); if (alt.length) a = alt[Math.floor(R() * alt.length)]; } if (a.type === 'pass') break; const g = sig(s, a); if (g) plan.push(g); if (plan.length > 40) break; }
+    s = act(s, a);
+  } return plan;
+}
+/* play the written turn, then let the AI finish the game */
+async function playout(st, seat, plan, ag, info) {
+  let s = st, i = 0, n = 0, gap = false; const turn = st.turn;
+  while (s.phase !== 'finished' && n++ < 2500) {
+    let a;
+    const la = mine(s, seat, turn) ? O.getLegalActions(s, seat) : null;
+    if (la && la.some(x => x.type === 'pass') && !la.some(x => x.type === 'resolve-effect')) {
+      a = null;
+      while (i < plan.length && !a) { const w = la.filter(x => sig(s, x) === plan[i]); if (w.length > 1) { const c = await choose(ag, s); a = w.find(x => x.actionId === c.actionId) || w[0]; } else a = w[0]; i++; if (!a) { gap = true; if (info) info.skipped++; } }
+      // a step this shuffle did not allow (a card drawn mid-turn, say): let the AI finish the turn instead of wasting it
+      if (!a && gap) a = await choose(ag, s);
+      if (!a) a = la.find(x => x.type === 'pass') || la[0];
+    } else a = await choose(ag, s);
+    s = act(s, a); if (info && s.turn !== turn && !info.done) { info.done = true; info.life = s.players[seat === 'p1' ? 'p2' : 'p1'].life.length; }
+  }
+  if (info && s.turn === turn && s.winner === seat) info.now = true; return s.phase === 'finished' ? (s.winner === seat ? 1 : 0) : .5;
+}
+const nm = c => c === 'L' ? 'Leader' : G.card(c).name;
+function words(plan) { const out = []; let don = {}; for (const p of plan) { const t = p[0], v = p.slice(2); if (t === 'D') { const l = out[out.length - 1]; if (l && l.t === 'D' && l.v === v) l.n++; else out.push({ t, v, n: 1 }); } else out.push({ t, v }); }
+  return out.map(x => x.t === 'P' ? 'Play ' + nm(x.v) : x.t === 'D' ? `Give ${x.n} DON!! to ${nm(x.v)}` : x.t === 'A' ? `Use ${x.v === 'L' ? 'your Leader' : nm(x.v)}'s effect` : (([a, b]) => `${nm(a)} swings at ${b === 'L' ? 'their Leader' : nm(b)}`)(x.v.split('>'))); }
+
+/* step 1: ideas for the turn, including the one that was really played */
+async function prep(g, T, o = {}) {
+  if (!T.start) throw new Error('This turn has no starting board to work from.');
+  const P = O.importPosition(snapshot(g, T)), seat = 'p' + T.owner, ag = agents(P.state), R = rng(o.seed || 12345), t0 = Date.now(), L = new Map();
+  const played = (T.acts || []).slice(); L.set(played.join('|'), { plan: played, played: true });
+  for (let i = 0; i < 90 && L.size < (o.drafts || 28) && Date.now() - t0 < (o.ms || 6000); i++) { const pre = i % 3 === 1 && played.length ? played.slice(0, i % 2 ? played.length : Math.ceil(played.length * R())) : [], p = await draft(reshuffle(P.state, seat, R), seat, ag, R, i > 1 ? .1 + .3 * R() : 0, pre), k = p.join('|'); if (!L.has(k)) L.set(k, { plan: p, ai: !i }); }
+  return [...L.values()].map(l => ({ ...l, steps: words(l.plan) }));
+}
+/* step 2: play each plan out on the same shuffles */
+async function run(g, T, plans, seeds, ms) {
+  const P = O.importPosition(snapshot(g, T)), seat = 'p' + T.owner, ag = agents(P.state), t0 = Date.now(), out = plans.map(() => ({ r: [], now: 0, skipped: 0 }));
+  for (const sd of seeds) { if (Date.now() - t0 > ms) break; for (let i = 0; i < plans.length; i++) { const info = { skipped: 0 }; out[i].r.push(await playout(reshuffle(P.state, seat, rng(sd)), seat, plans[i], ag, info)); out[i].now += info.now ? 1 : 0; out[i].skipped += info.skipped; } } return out;
+}
+const known = c => !!O.cards.get(c);
+/* ex(k, fn, ...args) runs a step on helper k. Rounds: a wide look, a closer look, then a final count on fresh shuffles only. */
+async function compare(ex, K, o = {}, progress = () => {}) {
+  const ms = o.ms || 40000, t0 = Date.now(), all = await ex(0, 'prep', { ms: ms * .15 }); let live = all.slice(), sd = 1; const mean = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
+  const round = async (n, budget) => { const parts = await Promise.all(Array.from({ length: K }, (_, k) => ex(k, 'run', live.map(l => l.plan), Array.from({ length: Math.ceil(n / K) }, () => sd++ * 7919), budget))); live.forEach((l, i) => { l.r = parts.flatMap(p => p[i].r); l.now = parts.reduce((a, p) => a + p[i].now, 0) / Math.max(1, l.r.length); l.skipped = parts.reduce((a, p) => a + p[i].skipped, 0) / Math.max(1, l.r.length); }); };
+  const cut = n => { const s = live.slice().sort((a, b) => mean(b.r) - mean(a.r)); live = s.slice(0, n); const p = all.find(l => l.played); if (!live.includes(p)) live.push(p); };
+  progress(.15); await round(12, ms * .28); progress(.45); cut(8); await round(30, ms * .22); progress(.7); cut(3); await round(600, ms * .32); progress(1);
+  const pl = live.find(l => l.played);
+  const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, err: 2 * Math.sqrt(Math.max(.005, w * (1 - w)) / Math.max(1, l.r.length)), now: l.now, skipped: l.skipped, gain: av, sure: !l.played && n >= 30 && av > 2.2 * se && av > .02 }; }).sort((a, b) => b.win - a.win);
+  return { lines, tried: all.length, ms: Date.now() - t0 };
+}
+const api = { prep, run, compare, snapshot, words, known, O }; if (node) module.exports = api; else root.Full = api;
+})(typeof self !== 'undefined' ? self : this);

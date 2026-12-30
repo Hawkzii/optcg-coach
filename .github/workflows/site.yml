@@ -1,0 +1,59 @@
+# Keeps Swing Coach up to date by itself and puts it online. Nobody has to press anything.
+#   every 3 hours: new tournaments and deck lists    once a day: the card list    once a week: the rules engine
+name: Update and publish
+on:
+  push: { branches: [main] }
+  schedule:
+    - cron: '23 1-22/3 * * *'
+    - cron: '41 6 * * *'
+    - cron: '53 7 * * 1'
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: site, cancel-in-progress: false }
+jobs:
+  # someone else's code is only bundled here, in a job that can't change anything
+  rules:
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '53 7 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - run: npm ci --ignore-scripts
+      - run: node node_modules/esbuild/install.js
+      - run: git clone -q --depth 1 https://github.com/daavoo/open-optcg "$RUNNER_TEMP/up" && node rules/build.mjs "$RUNNER_TEMP/up" && npm test
+      - uses: actions/upload-artifact@v7
+        with: { name: rules, path: rules/rules.js, retention-days: 3 }
+  site:
+    needs: rules
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions: { contents: write, pages: write, id-token: write }
+    environment: { name: github-pages, url: '${{ steps.live.outputs.page_url }}' }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22 }
+      - name: New tournaments, and cards once a day
+        run: node tools/update.mjs ${{ (github.event.schedule == '41 6 * * *' || github.event_name == 'workflow_dispatch') && 'cards' || '' }}
+      - name: Take the new rules engine if it passed its test
+        if: needs.rules.result == 'success'
+        uses: actions/download-artifact@v8
+        with: { name: rules, path: rules }
+      - run: npm test
+      - name: Save what changed
+        run: |
+          git config user.name 'swing-coach' && git config user.email 'actions@users.noreply.github.com'
+          git add data rules/rules.js
+          git diff --cached --quiet -- data/meta.json data/cards.json rules/rules.js || { git commit -qm "Update data" && git pull -q --rebase && git push -q; }
+      - id: pages
+        uses: actions/configure-pages@v6
+      - run: npm run build
+        env: { SITE_URL: '${{ steps.pages.outputs.base_url }}' }
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: dist }
+      - id: live
+        uses: actions/deploy-pages@v5

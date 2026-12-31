@@ -3,7 +3,7 @@
 (function (root) {
 'use strict';
 const node = typeof module !== 'undefined' && module.exports, G = node ? require('./games.js') : root.Games;
-const has = (t, r) => r.test(t) ? 1 : 0, memo = new Map(); let W = null, info = {};
+const has = (t, r) => r.test(t) ? 1 : 0, memo = new Map(); let W = null, info = {}, ROLE = null;
 /* what a card says, as numbers */
 function says(id) {
   let f = memo.get(id); if (f) return f; const c = G.card(id), t = (c.text || '').replace(/−/g, '-'), g = c.trigger || '';
@@ -32,7 +32,7 @@ function score(p, put, even) {
 }
 function one(z, c, L, ph, q, w, even) { const f = says(c); for (const k in f) if (f[k]) w(z + ph + '.' + k, q * f[k]); w(z + ':' + c, q); if (!even) w(z + ':' + L + '|' + c, q); }
 const chance = z => 1 / (1 + Math.exp(-z));
-const load = d => { W = d.w; info = d.info || {}; };
+const load = d => { W = d.w; info = d.info || {}; ROLE = d.role || null; };
 const api = { says, score, chance, phase, load, ready: () => !!W, info: () => info, win: p => chance(score(p)),
   /* for numbers that are shown: the two decks start level, because the computer that played the games does not play every deck equally well.
      A hand is measured against the average card of its own deck */
@@ -44,6 +44,18 @@ api.fromLog = (s, leaders, mover, n, burns) => { const f = o => { const S = s[o]
 api.burns = (game, n) => { const o = {}; for (const w of [1, 2]) { const d = game.turns.filter(t => t.owner === w && t.start && t.n <= n).map(t => t.start[w].deck).filter(x => typeof x === 'number'); o[w] = burn(d.slice(-5)); } const L = game.seen || {}; o.bs = {}; for (const w of [1, 2]) { const C = (L[w] || []).filter(c => c && G.card(c).cat !== 'L'); if (W && C.length >= 12) o.bs[w] = [0, 1, 2].map(ph => C.reduce((a, c) => { one('h', c, '', ph, 1, (k, v) => { a += (W[k] || 0) * v; }, true); return a; }, 0) / C.length); } return o; };
 /* the deck as a clock: turns left, and what one card put back would add against what an average card in hand is worth */
 api.deck = (p, side) => { const at = d => clock({ deck: d, burn: p[side].burn }).reduce((a, [i, v]) => a + v * (W['mclk' + i] || 0), 0), n = p[side].deck; return { cards: n, burn: Math.max(1, p[side].burn || 1.6), turns: turnsLeft(p[side]), back: (at(n + 3) - at(n)) / 3, card: (info.avg || [.17, .17, .17])[phase(p.n)] }; };
+/* one match as a lesson: Leaders, the cards in every zone at the start of each turn, what was played and swung, and who won.
+   Built field by field from card codes and numbers, so no name, date or text from the match file can come along */
+const okCode = c => typeof c === 'string' && /^(?:[A-Z]{1,4}\d{0,3})-\d{3}$/.test(c) ? c : 0, int = v => Math.max(0, Math.min(99, Math.round(+v || 0)));
+api.lesson = g => {
+  if (!g || !g.winner || !okCode(g.leaders[1]) || !okCode(g.leaders[2])) return null;
+  const zone = S => ({ l: Array.isArray(S.life) ? S.life.map(c => okCode(c && c.code)) : new Array(int(S.life)).fill(0), h: S.hand.map(c => okCode(c.code)), b: S.chars.map(c => okCode(c.code) + (c.rested ? '-' : '')), s: S.stage && S.stage[0] ? okCode(S.stage[0].code) : 0, a: int(S.don.filter(d => !d.rested).length + (S.leader.don || 0) + S.chars.reduce((a, c) => a + (c.don || 0), 0)), r: int(S.don.filter(d => d.rested).length), d: int(S.deck), t: int((S.trash || []).length) });
+  const acts = t => (t.acts || []).map(a => { const k = /^[PDAS]$/.test(a[0]) ? a[0] : ''; return k && k + ':' + a.slice(2).split('>').map(c => c === 'L' ? 'L' : okCode(c)).join('>'); }).filter(Boolean).slice(0, 60);
+  const T = g.turns.filter(t => t.start).map(t => [int(t.n), t.owner === 1 ? 1 : 2, zone(t.start[1]), zone(t.start[2]), acts(t)]); return T.length >= 4 ? { w: g.winner === 1 ? 1 : 2, f: g.first === 1 ? 1 : g.first === 2 ? 2 : 0, how: g.reason === 'concede' ? 1 : 0, A: [-3, g.leaders[1]], B: [-3, g.leaders[2]], T } : null;
+};
+/* who is helped by time. Above 0 the player about to move does better the longer the game goes; below 0 they have to win soon.
+   Learned from who won the short games and who won the long ones out of positions the judge calls equal */
+api.role = p => { if (!ROLE) return null; const keep = W; W = ROLE.w; let z; try { z = score(p, null, true) + ROLE.b; } finally { W = keep; } const [a, b, c, d] = ROLE.q; return { z, k: z <= a ? -2 : z <= b ? -1 : z < c ? 0 : z < d ? 1 : 2 }; };
 /* the same total, split by what it is about */
 api.parts = p => { const o = { life: 0, cards: 0, board: 0, don: 0, deck: 0, turn: 0 }; score(p, (k, x) => { const q = k.slice(1); o[/^life/.test(q) ? 'life' : /^(?:hand|ctr)/.test(q) || /^h[:\d]/.test(k) ? 'cards' : /^(?:bd|reach|big|rest|press|blk)/.test(q) || /^[bs][:\d]/.test(k) ? 'board' : q === 'don' ? 'don' : /^(?:clk|deck)/.test(q) ? 'deck' : 'turn'] += x; }, true); return o; };
 /* every card on the table and in both hands, from one player's side: how many points of win chance it is adding right now */

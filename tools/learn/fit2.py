@@ -12,7 +12,7 @@ def ix(n,g):
     i=names.get(n)
     if i is None: i=names[n]=len(names);grp.append(g)
     return i
-LAM=dict(base=.3,cf=3.,card=float(sys.argv[1]) if len(sys.argv)>1 else 25.,lead=6.,deck=6.,syn=60.,bl=8.)
+LAM=dict(base=.3,cf=3.,card=25.,lead=6.,deck=6.,syn=60.,bl=8.)
 def phase(don): return 0 if don<=4 else 1 if don<=7 else 2
 def rowof(t,g):
     n,o,a,b=t;P,Q=(a,b) if o==1 else (b,a);pl,ql=(g['A'],g['B']) if o==1 else (g['B'],g['A']);r={}

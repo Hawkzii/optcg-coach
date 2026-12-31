@@ -298,3 +298,4 @@ button.tk{background:none;border:0;box-shadow:none;min-height:0;padding:0 0 5px;
 .wc0 strong{flex:1 0 100%;font-size:15px}
 @media(max-width:899px){#insp{scroll-margin-top:68px}}
 .cwt .link{display:inline;text-align:left}.cwt td:first-child{color:var(--dim)}
+.crole{padding:9px 12px;border-radius:8px;background:var(--up);font-size:14px;line-height:1.45}.crole[data-k=wait] b{color:var(--cool)}.crole[data-k=press] b{color:var(--gold)}

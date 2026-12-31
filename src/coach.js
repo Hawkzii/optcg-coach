@@ -2,7 +2,7 @@
    Pure and synchronous: no page, no network, no AI. Powers inside are in thousands; everything shown is in full numbers. */
 (function (root) {
 'use strict';
-const node = typeof module !== 'undefined' && module.exports, E = node ? require('./engine.js') : root.Engine, G = node ? require('./games.js') : root.Games;
+const node = typeof module !== 'undefined' && module.exports, E = node ? require('./engine.js') : root.Engine, G = node ? require('./games.js') : root.Games, V = node ? require('./value.js') : root.Value;
 const card = c => G.card(c), nm = c => c === 'L' ? 'your Leader' : card(c).name;
 const pct = v => v == null ? 'unknown' : v > 0 && v < .01 ? 'under 1%' : v < 1 && v > .99 ? 'over 99%' : Math.round(v * 100) + '%';
 const k = p => String(Math.round(p * 1000)), sum = a => a.reduce((x, y) => x + y, 0), cap = s => s && s[0].toUpperCase() + s.slice(1), pl = (n, w, ws) => `${n} ${n === 1 ? w : ws || w + 's'}`;
@@ -33,8 +33,8 @@ const LOSS_PER_CARD = .02; // one card of value counts as about 3 points of win 
 const quality = l => l < .012 ? 'best' : l < .04 ? 'good' : l < .1 ? 'slip' : l < .2 ? 'mistake' : 'blunder';
 const RANK = { big: 3, medium: 2, small: 1 };
 
-/* who the long game favors. Draw power counts most, then how expensive the cards are. Rough on purpose: near-equal decks are 'even' */
-function longGame(P) { if (!P || !P.me || !P.opp) return { who: 'even', d: 0 }; const d = (P.me.draw - P.opp.draw) * 1.2 + (P.me.cost - P.opp.cost) * .18; return { who: d > .22 ? 'me' : d < -.22 ? 'opp' : 'even', d }; }
+/* who the long game favors. An earlier version guessed this from draw power; simulated games did not back that up, so nobody is favored until something does */
+const longGame = () => ({ who: 'even', d: 0 });
 const amt = v => v < 1 ? 'a little' : v < 2 ? 'clearly' : 'much';
 
 /* ---------- words for swings ---------- */
@@ -70,7 +70,7 @@ function attackTurn(R, m, line, ctx) {
   if (R.won) return ctx.game.reason === 'win' ? (m && m.gapW >= .08 && m.trace && m.trace.top ? say('good', `You won the game here. For next time: the best order gave ${about(m.trace.top.from)} to win at that point, and the one you started gave ${about(m.trace.top.to)}.`, .02) : say('best', 'You finished the game here.', 0)) : say('even', 'Your opponent conceded during this turn.', null);
   if (!R.done && ctx.game.reason === 'concede' && ctx.result === 'loss') return say('unknown', 'You conceded during this turn, so it is not judged.', null);
   if (!R.done) return say('unknown', 'The log stops during this turn, so it is not judged.', null);
-  const playEv = F && F.ok ? [ev('Played out to the end, your line', `${pct(F.played.win)} wins, give or take ${Math.round(F.played.err * 100)}`)] : [];
+  const playEv = F && F.ok ? [ev(F.played.judged ? 'Position after your line and their reply' : 'Played out to the end, your line', `${pct(F.played.win)}${F.played.judged ? ' to win, estimated' : ` wins, give or take ${Math.round(F.played.err * 100)}`}`)] : [];
   const lead = opp ? `They had ${opp.life} life and ${pl(opp.hand, 'card')} in hand${opp.blockers ? `, with ${pl(opp.blockers, 'Blocker')} ready` : ''}.` : '';
 
   // 1. a finish that was there. If their Leader got bigger mid-turn, only odds worked out after that count
@@ -92,12 +92,12 @@ function attackTurn(R, m, line, ctx) {
 
   // 2. a better whole turn from the full rules play-outs
   if (F && F.best) {
-    const b = F.best, d = differ(b, F.played), have = out[0], e = [ev('Played out to the end, better line', `${pct(b.win)} wins`), ev('Same shuffles, your line', `${pct(F.played.win)} wins`), ev('Games played for each', b.games)];
+    const b = F.best, d = differ(b, F.played), have = out[0], e = b.judged ? [ev('Position after the better line and their reply', `${pct(b.win)} to win, estimated`), ev('Same shuffles, your line', pct(F.played.win)), ev('Shuffles tried for each', b.games)] : [ev('Played out to the end, better line', `${pct(b.win)} wins`), ev('Same shuffles, your line', `${pct(F.played.win)} wins`), ev('Games played for each', b.games)];
     if (have) { have.evidence.push(e[0]); have.loss = Math.max(have.loss, Math.min(b.gain, .3)); }
     else {
       const T = { 'better-play': d.much ? (d.add.length === 1 ? `A plan around ${nm(d.add[0])} won more often` : 'A different plan won more often') : d.add.length ? `${nm(d.add[0])} was the better play` : `Holding ${nm(d.drop[0] || '?')} was better`, 'effect-unused': `You left ${d.use[0] === 'L' || !d.use[0] ? 'your Leader' : nm(d.use[0])}\u2019s effect unused`, 'idle-attacker': 'One more swing was worth it', 'wrong-target': 'A different target was better', 'don-split': 'The DON!! belonged somewhere else', 'attack-order': 'Same cards, better order' };
       const diff = d.id === 'better-play' ? (d.add.length && d.drop.length ? `It plays ${list(tally(d.add.map(nm)))} where you played ${list(tally(d.drop.map(nm)))}.` : d.add.length ? `It finds room for ${list(tally(d.add.map(nm)))}.` : d.drop.length ? `It keeps ${list(tally(d.drop.map(nm)))} in hand.` : '') : d.id === 'effect-unused' ? `It also uses the effect of ${list(tally(d.use.map(nm)))}.` : d.id === 'idle-attacker' ? `It adds ${list(tally(d.more.map(s => nm(s.split('>')[0]))))} to the attack.` : d.id === 'wrong-target' ? `It sends ${list(d.more.slice(0, 2).map(s => { const [a, t] = s.split('>'); return `${nm(a)} at ${t === 'L' ? 'their Leader' : nm(t)}`; }))}.` : d.id === 'don-split' ? 'It uses the same cards with the DON!! placed differently.' : 'It uses the same cards in another order.';
-      add({ id: d.id, side: d.id === 'better-play' || d.id === 'effect-unused' ? 'setup' : 'attack', severity: b.gain >= .2 && !F.drawn ? 'big' : b.gain >= .1 ? 'medium' : 'small', title: T[d.id], played: F.played.steps.length ? F.played.steps.join('. ') + '.' : 'You passed the turn.', better: b.steps.join('. ') + '.', playedSteps: F.played.steps, betterSteps: b.steps, why: `${diff} Over ${b.games} games from here on the same shuffles, it won ${Math.round(b.gain * 100)} more in every 100 than your line.`, evidence: e.concat(ev('Who played it out', 'a basic computer player on both sides'), F.drawn ? [ev('Rougher than usual', 'you played cards you drew during the turn, and those differ in each shuffle')] : []), chance: { from: F.played.win, to: b.win }, sure: !F.drawn, pos: null, loss: Math.min(b.gain, .35) });
+      add({ id: d.id, side: d.id === 'better-play' || d.id === 'effect-unused' ? 'setup' : 'attack', severity: b.gain >= .2 && !F.drawn ? 'big' : b.gain >= .1 ? 'medium' : 'small', title: T[d.id], played: F.played.steps.length ? F.played.steps.join('. ') + '.' : 'You passed the turn.', better: b.steps.join('. ') + '.', playedSteps: F.played.steps, betterSteps: b.steps, why: b.judged ? `${diff} Over ${b.games} shuffles, it left you about ${Math.round(b.gain * 100)} points better off after their reply than your line did. The computer does not play this deck well, so the position is judged instead of played to the end.` : `${diff} Over ${b.games} games from here on the same shuffles, it won ${Math.round(b.gain * 100)} more in every 100 than your line.`, evidence: e.concat(ev('Who played it out', 'a basic computer player on both sides'), F.drawn ? [ev('Rougher than usual', 'you played cards you drew during the turn, and those differ in each shuffle')] : []), chance: { from: F.played.win, to: b.win }, sure: !F.drawn, pos: null, loss: Math.min(b.gain, .35) });
     }
   }
 
@@ -124,7 +124,7 @@ function attackTurn(R, m, line, ctx) {
   }
 
   if (out.length) { const top = out.slice().sort((a, b) => b.loss - a.loss)[0]; return say(quality(top.loss), top.title + '.', top.loss); }
-  if (F && F.holds) return say(F.played.win >= F.top ? 'best' : 'good', `Played out ${F.games} times, and nothing clearly beat your line.`, F.played.win >= F.top ? 0 : .02);
+  if (F && F.holds) return say(F.played.win >= F.top ? 'best' : 'good', `${F.played.judged ? 'Tried on' : 'Played out'} ${F.games} ${F.played.judged ? 'shuffles' : 'times'}, and nothing clearly beat your line.`, F.played.win >= F.top ? 0 : .02);
   if (!m) return R.n <= 2 ? say('unknown', 'Opening turn. There is nothing to measure here without a full play-out.', null) : say('even', 'No attackers were ready, so there was no swing to judge.', null);
   if (!m.played.length && m.gapW < .08) return say('even', 'No swing here, and none was clearly worth making.' + (left && held ? ` The ${left} DON!! you kept had a job: ${R.keep.why}.` : ''), null);
   if (up) return say('even', `Their Leader went up to ${k(up.to)} during your turn, so swings planned against ${k(up.from)} no longer reached. That is not held against you.`, null);
@@ -139,9 +139,10 @@ function attackTurn(R, m, line, ctx) {
 function useCards(m, use) { const left = (m.hand || []).map((c, i) => ({ c, t: m.handType[i] })), out = []; use.forEach((n, t) => { for (let q = 0; q < n; q++) { const i = left.findIndex(x => x.t === t); if (i >= 0) out.push(card(left.splice(i, 1)[0].c).name); } }); return out; }
 function answer(m, o) {
   const tgt = m.swing.target; if (o.k === 'take') return m.swing.char ? `Let ${tgt} go.` : 'Take the hit.'; if (o.k === 'block') return `Block with ${m.blockers.length === 1 ? m.blockers[0] : m.blockers.length ? 'one of ' + list(tally(m.blockers)) : 'your Blocker'}.`;
-  const c = useCards(m, o.use), v = sum(o.use.map((n, i) => n * m.pos.types[i][0])), short = m.swing.need - v, d = m.pos.shield && short > 0 ? Math.ceil(short / m.pos.shield.v) : 0;
+  const c = o.cards && o.cards.length === sum(o.use) ? o.cards.map(x => card(x).name) : useCards(m, o.use), v = sum(o.use.map((n, i) => n * m.pos.types[i][0])), short = m.swing.need - v, d = m.pos.shield && short > 0 ? Math.ceil(short / m.pos.shield.v) : 0;
   return [c.length ? `Counter with ${list(tally(c))}` : '', d ? `${c.length ? 'and rest' : 'Rest'} ${d} DON!! for your Leader\u2019s effect` : ''].filter(Boolean).join(' ') + '.';
 }
+const winEv = (b, mine) => b && mine && b.win != null && mine.win != null ? [ev('Estimated chance to win the game, better answer', about(b.win)), ev('After what you did', about(mine.win))] : [];
 const did = m => m.did === 'counter' ? (m.blk ? `You blocked with ${card(m.blk).name} and added ${list(tally(m.counters))}${m.blkLost ? ', and still lost the Blocker' : ''}.` : `You countered with ${list(tally(m.counters))}.`) : m.did === 'block' ? `You blocked with ${card(m.blk).name}${m.blkLost ? ' and lost it' : ''}.` : m.did === 'effect' ? 'You used a card effect to stop it.' : m.swing.char ? `You let ${m.swing.target} be K.O.\u2019d.` : `You took the hit at ${m.pos.life} life.`;
 function defendTurn(R, ms, ctx) {
   const out = [], say = (q, note, loss) => ({ quality: q, note, loss, moments: out }), judged = ms.filter(m => m.did !== 'effect' || m.shield);
@@ -153,7 +154,7 @@ function defendTurn(R, ms, ctx) {
     if (m.grade === 'risky' && m.mineOpt) {
       const hs = m.hind && m.hind[0], lucky = m.hindS != null && m.hindS < .02, gap = m.gapS * (lucky ? .5 : 1), // the swings that came did not punish it 
         end = m.final && best.survive >= .3 && hs && hs.survive >= .3;
-      out.push({ ...base, id: end ? 'last-stand' : kind, severity: lucky ? 'small' : gap >= .25 && !wide ? 'big' : gap >= .12 ? 'medium' : 'small', title: end ? 'You could have lived through this turn' : { 'block-choice': best.k === 'block' ? 'This was the swing to block' : 'The Blocker was worth more later', 'counter-late': 'This hit was too expensive', 'counter-early': best.k === 'take' ? 'This was the hit to take' : 'A cheaper counter was enough' }[kind], why: `You were at ${m.pos.life} life with ${later ? `up to ${pl(later, 'more swing')} to come` : 'nothing else to come'}. ${!later && best.k !== 'take' ? m.final ? 'This swing ended the game, and you had an answer to it.' : 'You had an answer to it.' : best.k === 'take' ? 'Taking it here keeps enough cards to stop the ones that would finish you.' : best.k === 'block' ? 'The block here saves your counters for the rest.' : m.did === 'counter' ? 'This answer leaves you more for the swings after it.' : 'Stopping this one keeps you out of range of the rest.'}`, evidence: [ev('Chance to survive the turn, better answer', pct(best.survive)), ev('Chance after what you did', pct(m.mineOpt.survive)), ev('Assumes', 'their unused DON!! goes on the swings still to come'), ...(hs && m.hindMine ? [ev('Hindsight: against the swings that really came', `${pct((m.hindBest || hs).survive)} against ${pct(m.hindMine.survive)}`)] : [])], chance: { from: m.mineOpt.survive, to: best.survive }, sure: false, loss: Math.min(gap, wide ? .09 : .3) });
+      out.push({ ...base, id: end ? 'last-stand' : kind, severity: lucky ? 'small' : gap >= .25 && !wide ? 'big' : gap >= .12 ? 'medium' : 'small', title: end ? 'You could have lived through this turn' : { 'block-choice': best.k === 'block' ? 'This was the swing to block' : 'The Blocker was worth more later', 'counter-late': 'This hit was too expensive', 'counter-early': best.k === 'take' ? 'This was the hit to take' : 'A cheaper counter was enough' }[kind], why: `You were at ${m.pos.life} life with ${later ? `up to ${pl(later, 'more swing')} to come` : 'nothing else to come'}. ${!later && best.k !== 'take' ? m.final ? 'This swing ended the game, and you had an answer to it.' : 'You had an answer to it.' : best.k === 'take' ? 'Taking it here keeps enough cards to stop the ones that would finish you.' : best.k === 'block' ? 'The block here saves your counters for the rest.' : m.did === 'counter' ? 'This answer leaves you more for the swings after it.' : 'Stopping this one keeps you out of range of the rest.'}`, evidence: [...winEv(best, m.mineOpt), ev('Chance to survive the turn, better answer', pct(best.survive)), ev('Chance after what you did', pct(m.mineOpt.survive)), ev('Assumes', 'their unused DON!! goes on the swings still to come'), ...(hs && m.hindMine ? [ev('Hindsight: against the swings that really came', `${pct((m.hindBest || hs).survive)} against ${pct(m.hindMine.survive)}`)] : [])], chance: { from: m.mineOpt.survive, to: best.survive }, sure: false, loss: Math.min(gap, wide ? .09 : .3) });
     } else if (m.spare) {
       const v = m.counterCards.find(c => card(c.code).name === m.spareCard);
       out.push({ ...base, id: 'over-counter', severity: v && v.v >= 2 ? 'medium' : 'small', title: 'One counter more than you needed', better: `Keep ${m.spareCard}. The swing still fails without it.`, betterSteps: [`Keep ${m.spareCard} in hand`], why: `You needed ${k(s.need)} and spent ${k(m.used)}. ${m.spareCard} could have stayed in your hand for the next swing.`, evidence: [ev('Counter needed', k(s.need)), ev('Counter spent', k(m.used))], sure: !ctx.rough, loss: .045 });
@@ -399,9 +400,9 @@ function mySwing(x, me, i, T, R) {
 }
 /* what an answer to a hit on the Leader does to life and hand, and whether this deck can afford it */
 function trade(m, x, P) {
-  if (m.swing.char || m.pos.life < 1) return ''; const n = m.counters.length, d = P && P.me ? P.me.cw : 1, rich = d <= .9, poor = d >= 1.12;
-  if (m.did === 'counter' && n) return m.pos.life >= 3 ? `The trade: ${pl(n, 'card')} from hand to stay at ${m.pos.life}. Taking it costs a life and gives you a card.${rich ? ' Your deck draws well, so it can pay that.' : poor ? ' Your deck draws little, so each card counts double here.' : ''}` : '';
-  if (m.did === 'take' && x.result === 'hit') return m.pos.life >= 3 ? `The trade: one life for one more card in hand.` : ''; return '';
+  if (m.swing.char || m.pos.life < 1) return ''; const n = m.counters.length, o = m.mineOpt, tk = m.options.find(z => z.k === 'take'), st = m.options.find(z => z.k === 'counter'), both = (a, b, x, y) => a && b && a.win != null && b.win != null ? Math.abs(a.win - b.win) < .015 ? ` Counting both boards and hands, ${x} and ${y} come out about even.` : ` Counting both boards and hands, ${x} leaves you at ${about(a.win)} to win and ${y} at ${about(b.win)}.` : '';
+  if (m.did === 'counter' && n) return `The trade: ${pl(n, 'card')} from hand to stay at ${m.pos.life} life.${both(o, tk, 'stopping it', 'taking it')}`;
+  if (m.did === 'take' && x.result === 'hit') return `The trade: one life for one more card in hand.${both(o, st, 'taking it', 'stopping it')}`; return '';
 }
 function theirSwing(x, me, i, m, prof) {
   const b = x.before, to = x.leader ? 'your Leader' : card(x.target).name, tg = x.leader ? b[me].leader : b[me].chars.find(c => c.code === x.target), base = tg ? strength(tg) : card(x.target).power, p = x.power, out = x.blocked ? 'Blocked' : x.result === 'stopped' ? 'Stopped' : x.result === 'ko' ? 'K.O.' : x.result ? 'Hit' : 'No result', S = { i, name: card(x.attacker).name + (card(x.attacker).cat === 'L' ? ' (Leader)' : ''), at: p == null ? '' : k(p), to, out, tone: x.result === 'stopped' || x.blocked ? 'stop' : 'hit', text: '', mark: '', options: [] };
@@ -409,7 +410,7 @@ function theirSwing(x, me, i, m, prof) {
   if (!m) { S.text = p != null && p < base ? cut && said >= base ? `It came in at ${k(said)}. Your card effect cut it by ${k(cut)}, so it could no longer hit.` : 'It was too small to hit, so there was nothing to answer.' : `You were at ${b[me].life.length} life. This one is not scored.`; return S; }
   const best = m.options[0], tidyDot = z => z.replace(/([.!?])\.$/, '$1'), still = m.later.filter(a => a.power >= m.pos.leader), later = still.length, back = [...new Set(still.filter(a => a.again).map(a => a.again))], at = `You were at ${m.pos.life} life with ${later ? `up to ${pl(later, 'more swing')} to come${back.length ? ` (${later === 1 ? 'if' : 'one of them if'} ${list(back)} stands a card back up)` : ''}` : 'nothing else to come'}, and stopping it took ${k(m.swing.need)} of counter.`, off = (m.did === 'effect' || m.helped) && !m.shield ? null : m.mineOpt && (m.gapS >= .05 || m.gapC >= 1.8 || m.spare);
   S.text = [at, cut ? `Your card effect had already cut it by ${k(cut)}.` : '', tidyDot(did(m)), m.helped && m.did === 'counter' ? 'A card effect did the rest.' : '', m.grade === 'lost' ? 'No answer kept you alive by this point.' : off == null ? '' : off ? `The maths prefers: ${low(answer(m, best).replace(/\.$/, ''))}.${m.gapS >= .05 ? ` That keeps you alive ${about(best.survive)} of the time, against ${about(m.mineOpt.survive)}.` : ''}` : m.mineOpt ? (m.gapC < .5 && m.gapS < .02 ? 'That was the best answer, or as good as it.' : 'A fair choice.') : '', off !== null && m.grade !== 'lost' ? trade(m, x, prof) : ''].filter(Boolean).join(' '); S.mark = off && m.grade !== 'lost' ? 'no' : m.mineOpt && m.grade !== 'lost' && off === false ? 'ok' : '';
-  const seen = new Set(); S.options = m.grade === 'lost' ? [] : m.options.map(o => ({ text: answer(m, o), survive: pct(o.survive), hand: o.k === 'counter' ? '\u2212' + sum(o.use) : o.k === 'take' && !m.swing.char ? '+1' : '0', life: o.k === 'take' && !m.swing.char ? '\u22121' : '0', mine: o === m.mineOpt || !!m.mineOpt && o.k === m.mineOpt.k && String(o.use) === String(m.mineOpt.use) })).filter(o => !seen.has(o.text) && seen.add(o.text)).filter((o, j) => j < 3 || o.mine).slice(0, 4); if (S.options.length < 2) S.options = []; return S;
+  const seen = new Set(); S.options = m.grade === 'lost' ? [] : m.options.map(o => ({ text: answer(m, o), survive: pct(o.survive), win: o.win == null ? '' : pct(o.win), hand: o.k === 'counter' ? '\u2212' + sum(o.use) : o.k === 'take' && !m.swing.char ? '+1' : '0', life: o.k === 'take' && !m.swing.char ? '\u22121' : '0', mine: o === m.mineOpt || !!m.mineOpt && o.k === m.mineOpt.k && String(o.use) === String(m.mineOpt.use) })).filter(o => !seen.has(o.text) && seen.add(o.text)).filter((o, j) => j < 3 || o.mine).slice(0, 4); if (S.options.length < 2) S.options = []; return S;
 }
 /* what card effects changed this turn, in order */
 function bigEffects(T, me) {
@@ -425,6 +426,26 @@ function bigEffects(T, me) {
     if (s) out.push(s);
   });
   return [...new Set(out)];
+}
+/* what a card does to the size of your own deck: cards it takes out, and cards it puts back from the trash or the hand */
+const NUM = s => +s || 1;
+function deckMove(id) {
+  const t = card(id).text || '', put = /place (?:up to )?(\d+) cards? from your (trash|hand) at the bottom of your deck/i.exec(t) || /return (?:up to )?(\d+) cards? from your (trash) to (?:the bottom of )?your deck/i.exec(t), look = /look at (\d+) cards? from the top of your deck/i.exec(t), mill = /trash (\d+) cards? from the top of your deck/i.exec(t); let out = 0;
+  if (look) out = /trash the rest/i.test(t) ? NUM(look[1]) : /to your hand/i.test(t) ? 1 : 0; else { const d = /draw (\d+) cards?/i.exec(t); if (d) out = NUM(d[1]); } if (mill) out += NUM(mill[1]);
+  return { out, back: put ? NUM(put[1]) : 0, from: put ? put[2].toLowerCase() : '' };
+}
+/* the deck as a clock, for decks that draw a lot or put cards back */
+function deckNotes(P, mine, S) {
+  const out = [], a = V.deck(P, mine ? 'me' : 'op'), b = V.deck(P, mine ? 'op' : 'me'), r = x => x < 1.5 ? 'about 1 more turn' : `about ${Math.round(x)} more turns`, pace = d => `${d.cards} cards, going through ${d.burn >= 1.95 ? 'about ' + (Math.round(d.burn * 2) / 2) : pl(Math.round(d.burn), 'card')} a round, which is ${r(d.turns)}`;
+  const short = a.back / Math.max(.05, a.card), state = short >= .8 ? 2 : short >= .3 ? 1 : 0; // how much a card in the deck is worth next to one in hand
+  if (a.turns < 6.5) out.push(`Your deck: ${pace(a)}. ${state === 2 ? 'That is short, and an empty deck loses the game at once. Put cards back whenever an effect lets you, and skip draws you don\u2019t need.' : state === 1 ? 'Start watching it, because an empty deck loses the game at once. Put cards back when it is free, but keep the ones that win you the next two turns.' : 'That is enough to keep pushing. Don\u2019t give up a useful card or a turn just to grow the deck.'}`);
+  if (a.turns < 6.5 && S) {
+    const own = [...new Set([...S.hand, ...S.chars, ...S.stage, S.leader].map(c => c.code).filter(Boolean))], mv = own.map(c => ({ c, n: card(c).name, ...deckMove(c) })), refill = mv.filter(x => x.back), eat = mv.filter(x => x.out >= 2).sort((x, y) => y.out - x.out).slice(0, 3), tr = (S.trash || []).length, need = own.map(c => { const q = /(?:have )?(\d+) or more cards in your trash/i.exec(card(c).text || ''); return q && { n: +q[1], c: card(c).name }; }).filter(q => q && tr >= q.n && refill.some(x => x.from === 'trash' && tr - x.back < q.n))[0];
+    if (refill.length) { const x = refill[0], free = x.from === 'trash', more = x.back / a.burn; out.push(`${x.n} can put ${pl(x.back, 'card')} from your ${x.from} back, worth ${more < .75 ? 'about half a turn' : `about ${pl(Math.max(1, Math.round(more)), 'turn')}`} of deck. ${state === 2 ? 'Do it now.' : state === 1 && free ? 'Worth doing on any turn it has nothing better to do.' : 'Not needed yet.'}${need ? ` Watch your trash: ${need.c} needs ${need.n} cards there and you have ${tr}.` : ''}`); }
+    if (state && eat.length) out.push(`${cap(list(eat.map(x => `${x.n} takes ${x.out}`)))} out of your deck when used. Count that before you play ${eat.length > 1 ? 'them' : 'it'}.`);
+  }
+  if (b.turns < 4.5) out.push(`Their deck: ${pace(b)}. If you are safe, making the game last is a real way to win.`);
+  return out;
 }
 function turn({ report: rep, game, review, ins }, n) {
   const me = review.me, i = (game.turns || []).findIndex(t => t.n === n), T = game.turns[i], R = review.turns.find(t => t.n === n), Q = rep && rep.turns.find(t => t.n === n);
@@ -444,8 +465,14 @@ function turn({ report: rep, game, review, ins }, n) {
   const swings = T.attacks.map((x, j) => mine ? mySwing(x, me, j, { ...T, won: !!R.won && game.reason === 'win' && j === T.attacks.length - 1 }, R) : theirSwing(x, me, j, def.find(m => m.at === j), review.prof)), slow = rep.deep && rep.deep.slow.find(x => x.turn === n), ask = [];
   if (slow) ask.push(slow.ask, ...slow.think); else if (found[0] && FIX[found[0].id]) ask.push(FIX[found[0].id][1]); else if (mine) ask.push(a && a.life[1] <= 2 ? `They were at ${a.life[1]} life. Ask first: can I win this turn, and what is the DON!! split?` : longGame(review.prof).who === 'me' ? 'What is their best reply, and am I still ahead on cards after it?' : 'What does this turn cost me in cards, and what does it cost them?'); else if (T.attacks.length) ask.push(a && a.life[0] <= 2 ? `At ${a.life[0]} life, pick the card for the last swing first and leave it alone.` : 'Add up every swing they still have before you answer the first one.');
   let odds = null; if (ins && ins.curve) { const c = ins.curve.findIndex(x => x.n === n), x = ins.curve[c], y = ins.curve[c + 1]; if (x && y) odds = { from: x.s, to: y.s }; }
+  /* what each card is doing for you at the start of this turn */
+  let worth = null; if (T.start && V && V.ready() && game.leaders[1] && game.leaders[2] && n > 2) {
+    const P = V.fromLog(T.start, game.leaders, T.owner, n, V.burns(game, n)), t = V.table(P, mine), top = (L, k, up = true) => { const seen = new Set(); return L.filter(x => !seen.has(x.code) && seen.add(x.code)).sort((x, y) => up ? y.v - x.v : x.v - y.v).slice(0, k).map(x => ({ code: x.code, name: card(x.code).name, pts: Math.round(Math.abs(x.v) * 100), v: x.v })); };
+    const threat = top(t.theirBoard, 2, false).filter(x => x.v <= -.01), best = top(t.hand, 3).filter(x => x.v >= .01), spend = t.hand.length > 2 ? top(t.hand.filter(x => card(x.code).counter && !card(x.code).ev), 1, false).filter(x => !best.some(y => y.code === x.code)) : [], board = top(t.board, 2).filter(x => x.v >= .01); if (threat.length || best.length || board.length) worth = { threat, best, spend, board };
+    deckNotes(P, mine, T.start[me]).forEach(x => notes.push(x));
+  }
   const title = found[0] ? found[0].title : slow ? slow.ask : '';
-  return { n, mine, quality: Q.quality, title, note: Q.note, found, swings, changes, plays, could, notes, lines, ask, answer: slow && slow.kind !== 'don' ? { text: slow.answer, steps: slow.steps, note: slow.note } : null, flow, next: endS && nextT && nextT.owner !== T.owner ? ahead1(game, nextT.start || endS, mine ? 3 - me : me, me, nextT.n, !!nextT.start, review.prof) : '', odds, won: !!R.won, hand: mine ? (R.handStart || []) : [] };
+  return { n, mine, quality: Q.quality, title, note: Q.note, found, swings, changes, plays, could, notes, lines, worth, ask, answer: slow && slow.kind !== 'don' ? { text: slow.answer, steps: slow.steps, note: slow.note } : null, flow, next: endS && nextT && nextT.owner !== T.owner ? ahead1(game, nextT.start || endS, mine ? 3 - me : me, me, nextT.n, !!nextT.start, review.prof) : '', odds, won: !!R.won, hand: mine ? (R.handStart || []) : [] };
 }
 /* the same turn as plain text */
 function turnText(t) {
@@ -455,6 +482,7 @@ function turnText(t) {
   if (!t.found.length && t.plays.length) L.push(`${t.mine ? 'You' : 'They'} played ${list(t.plays.map(p => (p.n > 1 ? p.n + ' copies of ' : '') + p.name))}.`);
   if (t.swings.length && !(t.found.length && t.mine)) L.push(`Swing by swing:\n${t.swings.slice(0, 7).map(s => `${s.i + 1}. ${s.name}${s.at ? ' at ' + s.at : ''} into ${s.to}: ${s.out === 'K.O.' ? s.out : s.out.toLowerCase() + '.'} ${s.text}`).join('\n')}`);
   if (t.notes.length) L.push(t.notes.join(' ')); if (!t.found.length && t.answer) L.push(`${t.answer.text}${t.answer.steps.length ? '\n' + num(t.answer.steps) : ''}\n${t.answer.note}`);
+  if (t.worth) { const w = t.worth, f = a => list(a.map(x => `${x.name} (${x.pts})`)); L.push(['Card values at the start of the turn, in points of win chance:', w.best.length ? `Best in hand: ${f(w.best)}.` : '', w.spend.length ? `Easiest to give up as a counter: ${w.spend[0].name}.` : '', w.board.length ? `Doing most on your board: ${f(w.board)}.` : '', w.threat.length ? `Their biggest threat: ${f(w.threat)}.` : ''].filter(Boolean).join('\n')); }
   if (t.ask.length) L.push(`How to see it at the table:\n${t.ask.map(x => '\u2022 ' + x).join('\n')}`); if (t.next) L.push(`What came next: ${t.next.replace(/ next turn/, '')}`); return L.join('\n\n');
 }
 

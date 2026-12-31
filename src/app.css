@@ -297,3 +297,4 @@ button.tk{background:none;border:0;box-shadow:none;min-height:0;padding:0 0 5px;
 #insp{scroll-margin-top:12px}.tnav{gap:4px;margin-bottom:10px;align-items:center}.tnav b{min-width:62px;text-align:center}.tnav button:last-child{margin-left:auto}
 .wc0 strong{flex:1 0 100%;font-size:15px}
 @media(max-width:899px){#insp{scroll-margin-top:68px}}
+.cwt .link{display:inline;text-align:left}.cwt td:first-child{color:var(--dim)}

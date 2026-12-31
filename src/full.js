@@ -2,7 +2,7 @@
    times with the hidden cards reshuffled. Both sides are played by the engine's rules-based AI. */
 (function (root) {
 'use strict';
-const node = typeof module !== 'undefined' && module.exports, O = node ? {} : (root.OPE || {}), G = node ? require('./games.js') : root.Games;
+const node = typeof module !== 'undefined' && module.exports, O = node ? {} : (root.OPE || {}), G = node ? require('./games.js') : root.Games, V = node ? require('./value.js') : root.Value;
 let id = 0; const nid = p => p + (++id);
 function rng(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 function snapshot(g, T) {
@@ -38,9 +38,10 @@ async function draft(st, seat, ag, R, wild, prefix = []) {
   } return plan;
 }
 /* play the written turn, then let the AI finish the game */
-async function playout(st, seat, plan, ag, info) {
+async function playout(st, seat, plan, ag, info, stop, burns, level) {
   let s = st, i = 0, n = 0, gap = false; const turn = st.turn;
   while (s.phase !== 'finished' && n++ < 2500) {
+    if (stop && stop(s)) return (level ? V.fair : V.win)(V.fromEngine(s, seat, burns));
     let a;
     const la = mine(s, seat, turn) ? O.getLegalActions(s, seat) : null;
     if (la && la.some(x => x.type === 'pass') && !la.some(x => x.type === 'resolve-effect')) {
@@ -54,6 +55,9 @@ async function playout(st, seat, plan, ag, info) {
   }
   if (info && s.turn === turn && s.winner === seat) info.now = true; return s.phase === 'finished' && s.winner ? (s.winner === seat ? 1 : 0) : .5;
 }
+/* the short look: play the turn and their answer, then judge the position at the start of the next turn instead of playing on.
+   Far more shuffles fit in the same time, and a finished game still counts as won or lost. */
+const look = (st, seat, plan, ag, info, burns, level) => playout(st, seat, plan, ag, info, s => s.turn >= st.turn + 2 && s.phase === 'main' && s.turnPlayerId === seat && s.activePlayer === seat, burns, level);
 const nm = c => c === 'L' ? 'Leader' : G.card(c).name;
 function words(plan) { const out = []; let don = {}; for (const p of plan) { const t = p[0], v = p.slice(2); if (t === 'D') { const l = out[out.length - 1]; if (l && l.t === 'D' && l.v === v) l.n++; else out.push({ t, v, n: 1 }); } else out.push({ t, v }); }
   return out.map(x => x.t === 'P' ? 'Play ' + nm(x.v) : x.t === 'D' ? `Give ${x.n} DON!! to ${nm(x.v)}` : x.t === 'A' ? `Use ${x.v === 'L' ? 'your Leader' : nm(x.v)}'s effect` : (([a, b]) => `${nm(a)} swings at ${b === 'L' ? 'their Leader' : nm(b)}`)(x.v.split('>'))); }
@@ -67,20 +71,23 @@ async function prep(g, T, o = {}) {
   return [...L.values()].map(l => ({ ...l, steps: words(l.plan) }));
 }
 /* step 2: play each plan out on the same shuffles */
-async function run(g, T, plans, seeds, ms) {
-  const P = O.importPosition(snapshot(g, T)), seat = 'p' + T.owner, ag = agents(P.state), t0 = Date.now(), out = plans.map(() => ({ r: [], now: 0, skipped: 0 }));
-  for (const sd of seeds) { if (Date.now() - t0 > ms) break; for (let i = 0; i < plans.length; i++) { const info = { skipped: 0 }; out[i].r.push(await playout(reshuffle(P.state, seat, rng(sd)), seat, plans[i], ag, info)); out[i].now += info.now ? 1 : 0; out[i].skipped += info.skipped; } } return out;
+async function run(g, T, plans, seeds, ms, short) {
+  const P = O.importPosition(snapshot(g, T)), seat = 'p' + T.owner, ag = agents(P.state), t0 = Date.now(), out = plans.map(() => ({ r: [], now: 0, skipped: 0 })), quick = short && V && V.ready(), B = quick ? V.burns(g, T.n) : null;
+  for (const sd of seeds) { if (Date.now() - t0 > ms) break; for (let i = 0; i < plans.length; i++) { const info = { skipped: 0 }; out[i].r.push(await (quick ? look : playout)(reshuffle(P.state, seat, rng(sd)), seat, plans[i], ag, info, ...(quick ? [B, short === 'level'] : []))); out[i].now += info.now ? 1 : 0; out[i].skipped += info.skipped; } } return out;
 }
 const known = c => !!O.cards.get(c);
-/* ex(k, fn, ...args) runs a step on helper k. Rounds: a wide look, a closer look, then a final count on fresh shuffles only. */
+/* ex(k, fn, ...args) runs a step on helper k. Rounds: a wide look and a closer look, both judged after one round of turns, then a final count of whole games on fresh shuffles only. */
 async function compare(ex, K, o = {}, progress = () => {}) {
   const ms = o.ms || 40000, t0 = Date.now(), all = await ex(0, 'prep', { ms: ms * .15 }); let live = all.slice(), sd = 1; const mean = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length);
-  const round = async (n, budget) => { const parts = await Promise.all(Array.from({ length: K }, (_, k) => ex(k, 'run', live.map(l => l.plan), Array.from({ length: Math.ceil(n / K) }, () => sd++ * 7919), budget))); live.forEach((l, i) => { l.r = parts.flatMap(p => p[i].r); l.now = parts.reduce((a, p) => a + p[i].now, 0) / Math.max(1, l.r.length); l.skipped = parts.reduce((a, p) => a + p[i].skipped, 0) / Math.max(1, l.r.length); }); };
+  const round = async (n, budget, short) => { const parts = await Promise.all(Array.from({ length: K }, (_, k) => ex(k, 'run', live.map(l => l.plan), Array.from({ length: Math.ceil(n / K) }, () => sd++ * 7919), budget, short))); live.forEach((l, i) => { l.r = parts.flatMap(p => p[i].r); l.now = parts.reduce((a, p) => a + p[i].now, 0) / Math.max(1, l.r.length); l.skipped = parts.reduce((a, p) => a + p[i].skipped, 0) / Math.max(1, l.r.length); }); };
   const cut = n => { const s = live.slice().sort((a, b) => mean(b.r) - mean(a.r)); live = s.slice(0, n); const p = all.find(l => l.played); if (!live.includes(p)) live.push(p); };
-  progress(.15); await round(12, ms * .28); progress(.45); cut(8); await round(30, ms * .22); progress(.7); cut(3); await round(600, ms * .32); progress(1);
+  progress(.15); await round(24, ms * .28, true); progress(.45); cut(8); await round(90, ms * .22, true); progress(.7); cut(3); await round(600, ms * .32);
+  /* the computer cannot play some decks at all, and then every line wins (or loses) nearly every game. Whole games say nothing there, so the positions are judged instead */
+  const w3 = live.map(l => mean(l.r)); let judged = false; if (V && V.ready() && (Math.max(...w3) < .08 || Math.min(...w3) > .92)) { judged = true; live = all.slice().sort((a, b) => (b.r ? mean(b.r) : 0) - (a.r ? mean(a.r) : 0)).slice(0, 12); const p = all.find(l => l.played); if (!live.includes(p)) live.push(p); await round(24, ms * .12, 'level'); cut(4); await round(160, ms * .2, 'level'); }
+  progress(1);
   const pl = live.find(l => l.played);
-  const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, err: 2 * Math.sqrt(Math.max(.005, w * (1 - w)) / Math.max(1, l.r.length)), now: l.now, skipped: l.skipped, gain: av, sure: !l.played && n >= 30 && av > 2.2 * se && av > .02 }; }).sort((a, b) => b.win - a.win);
+  const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, ...(judged ? { judged } : {}), err: 2 * Math.sqrt(Math.max(.005, w * (1 - w)) / Math.max(1, l.r.length)), now: l.now, skipped: l.skipped, gain: av, sure: !l.played && n >= 30 && av > 2.2 * se && av > .02 }; }).sort((a, b) => b.win - a.win);
   return { lines, tried: all.length, ms: Date.now() - t0 };
 }
-const api = { prep, run, compare, snapshot, words, known, act, settle, O }; if (node) module.exports = api; else root.Full = api;
+const api = { x: { rng, reshuffle, draft, playout, look, agents, sig }, prep, run, compare, snapshot, words, known, act, settle, O }; if (node) module.exports = api; else root.Full = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -1,10 +1,9 @@
 /* The read behind the read: who was ahead, why it moved, and how the deck was used.
-   The "who is ahead" number is a logistic model fitted on full games played by the rules engine with real tournament
-   lists, then checked on games it had not seen. It knows life, hand sizes, boards, Blockers, counters and DON!!, and
-   nothing about specific card effects still to come. */
+   The "who is ahead" number comes from value.js, which was taught on full games played by the rules engine. The older,
+   simpler model below is only used if those numbers did not load. */
 (function (root) {
 'use strict';
-const node = typeof module !== 'undefined' && module.exports, G = node ? require('./games.js') : root.Games, M = /*MODEL*/{"w": [-0.944, -1.0147, -0.694, -0.5714, -0.4011, 2.1056, 1.2847, 0.7951, 0.6387, 0.5304, 0.2073, 1.5968, -0.0485, -0.0034, 0.029, 0.2319, -0.0664, -0.0541, -0.7207, 1.6213], "b": -0.5567, "games": 11485, "positions": 127101, "auc": 0.791}/*END*/;
+const node = typeof module !== 'undefined' && module.exports, G = node ? require('./games.js') : root.Games, V = node ? require('./value.js') : root.Value, M = /*MODEL*/{"w": [-0.944, -1.0147, -0.694, -0.5714, -0.4011, 2.1056, 1.2847, 0.7951, 0.6387, 0.5304, 0.2073, 1.5968, -0.0485, -0.0034, 0.029, 0.2319, -0.0664, -0.0541, -0.7207, 1.6213], "b": -0.5567, "games": 11485, "positions": 127101, "auc": 0.791}/*END*/;
 const sum = a => a.reduce((x, y) => x + y, 0), pl = (n, a, b) => n + ' ' + (n === 1 ? a : b || a + 's'), pc = p => Math.round(p * 100) + '%', nm = c => G.card(c).name, list = a => a.length < 2 ? a.join('') : a.slice(0, -1).join(', ') + ' and ' + a[a.length - 1], sig = z => 1 / (1 + Math.exp(-z));
 const alive = z => Array.isArray(z) ? z.length : +z || 0;
 /* life, hand, Characters, their power, counters in hand, Blockers, DON!! */
@@ -17,11 +16,11 @@ function parts(n, m, o, first) {
   const w = M.w, L = l => [0, 1, 2, 3, 4].map(k => l <= k ? 1 : 0), late = Math.min(n, 16) / 16, a = L(m[0]), b = L(o[0]);
   return { life: sum(a.map((v, i) => v * w[i])) + sum(b.map((v, i) => v * w[5 + i])), cards: (m[1] - o[1]) * (w[10] + w[17] * late) + m[4] / 4 * w[14], board: (m[3] - o[3]) / 10 * (w[11] + w[18] * late) + (m[2] - o[2]) * w[12] + (m[5] - o[5]) * w[13], don: (m[6] - o[6]) * w[15], turn: M.b + first * w[16] + late * w[19] };
 }
-const NAMES = { life: 'life', cards: 'cards in hand', board: 'the board', don: 'DON!!' };
+const NAMES = { life: 'life', cards: 'cards in hand', board: 'the board', don: 'DON!!', deck: 'cards left in the deck' };
 function curve(game, me) {
   const out = []; if (!M) return out;
   for (const T of game.turns) {
-    if (T.n < 2 || !T.start) continue; const mine = T.owner === me, a = side(T.start[me]), b = side(T.start[3 - me], true), p = mine ? parts(T.n, a, b, game.first === me ? 1 : 0) : parts(T.n, b.map((v, i) => i === 4 ? b[1] * .8 : v), a, game.first && game.first !== me ? 1 : 0), z = sum(Object.values(p)), s = mine ? 1 : -1;
+    if (T.n < 2 || !T.start) continue; const mine = T.owner === me, a = side(T.start[me]), b = side(T.start[3 - me], true), J = V && V.ready() && game.leaders[1] && game.leaders[2] ? V.fromLog(T.start, game.leaders, T.owner, T.n, V.burns(game, T.n)) : null, p = J ? V.parts(J) : mine ? parts(T.n, a, b, game.first === me ? 1 : 0) : parts(T.n, b.map((v, i) => i === 4 ? b[1] * .8 : v), a, game.first && game.first !== me ? 1 : 0), z = sum(Object.values(p)), s = mine ? 1 : -1;
     out.push({ n: T.n, mine, p: sig(s * z), parts: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, s * v])), me: a, opp: b });
   }
   // whoever is about to move looks better at that instant, so the line that is shown is the middle of two readings in a row
@@ -68,9 +67,9 @@ function cards(game, me) {
   return { best, stuck: stuck.sort((a, b) => b.turns - a.turns || a.counter - b.counter).slice(0, 4) };
 }
 function plan(game, me) {
-  const a = G.profile(game, me), b = G.profile(game, 3 - me); if (!a || !b || b.n < 20) return null; const d = (a.draw - b.draw) * 1.2 + (a.cost - b.cost) * .18, role = d > .22 ? 'slower' : d < -.22 ? 'faster' : 'even', dr = p => p.sources ? `about ${p.sources} cards in 50 that draw or search${p.lead ? ', plus the Leader' : ''}` : p.lead ? 'draw from its Leader' : 'almost no draw';
-  const more = a.draw - b.draw > .2 ? 'Your deck draws more, so it can afford to trade cards one for one. ' : b.draw - a.draw > .2 ? 'Their deck draws more, so even trades slowly favor them. ' : 'Neither deck draws much more than the other. ';
-  return { role, mine: a.cost, theirs: b.cost, draw: [a.draw, b.draw], text: `Your cards cost ${a.cost.toFixed(1)} on average and theirs ${b.cost.toFixed(1)}. Yours has ${dr(a)}; theirs has ${dr(b)}. ${more}${role === 'slower' ? 'The long game favors you: defend well, trade cleanly, and let your bigger turns win it. You don\u2019t need to rush.' : role === 'faster' ? 'The long game favors them: keep up steady pressure, but pick swings that cost them cards. Don\u2019t throw your own away for a small chance to win early.' : 'So look at each turn on its own: whoever gets more out of their cards pulls ahead.'} This is a read from the cards seen, so trust your own plan if it differs.` };
+  const a = G.profile(game, me), b = G.profile(game, 3 - me); if (!a || !b || b.n < 20) return null; const d = (a.draw - b.draw) * 1.2 + (a.cost - b.cost) * .18, role = 'even', dr = p => p.sources ? `about ${p.sources} cards in 50 that draw or search${p.lead ? ', plus the Leader' : ''}` : p.lead ? 'draw from its Leader' : 'almost no draw';
+  const more = a.draw - b.draw > .2 ? 'Your deck draws more. ' : b.draw - a.draw > .2 ? 'Their deck draws more. ' : 'Neither deck draws much more than the other. ';
+  return { role, mine: a.cost, theirs: b.cost, draw: [a.draw, b.draw], text: `Your cards cost ${a.cost.toFixed(1)} on average and theirs ${b.cost.toFixed(1)}. Yours has ${dr(a)}; theirs has ${dr(b)}. ${more}Ask each turn who has to win soon and who can wait. If your board and hand are getting better faster than theirs, defend and trade. If theirs are, you are the one who has to press. This is a read from the cards seen, so trust your own plan if it differs.` };
 }
 function read(game, me) {
   if (!game || !game.turns || game.turns.length < 2) return null; const C = curve(game, me), S = shifts(C, game, me), big = S.filter(s => Math.abs(s.change) >= .08).sort((a, b) => Math.abs(b.change) - Math.abs(a.change)).slice(0, 3).sort((a, b) => a.from - b.from).map(shiftText), T = tempo(game, me), R = reveals(game, me), trig = game.triggers || null, won = game.winner == null ? null : game.winner === me, lessons = [];
@@ -78,11 +77,11 @@ function read(game, me) {
   let story = null; if (C.length >= 4) story = won === true ? (low < .35 ? `You came back from about ${pc(low)}.` : low >= .48 ? 'You were ahead or even the whole way.' : 'It stayed close until you pulled away.') : won === false ? (top > .65 ? `You were ahead at about ${pc(top)} and it slipped.` : top < .5 ? 'You were behind the whole way, so the early turns matter most here.' : 'It was close, and it tipped their way.') : null;
   if (T) for (const q of T.quiet.slice(0, 2)) lessons.push({ id: 'quiet-turn', turns: [q.turn], title: `Nothing played on turn ${q.turn}`, text: `You ended with ${q.left} DON!! and could have played ${list(q.cards)}. Early turns you skip are hard to get back. Holding it as a counter can be right, so ask if you did that on purpose.` });
   if (R.length >= 2) lessons.push({ id: 'play-first', turns: R.map(r => r.turn), title: 'Swing before you play Characters that can\u2019t attack yet', text: `On ${pl(R.length, 'turn')} you played ${list([...new Set(R.flatMap(r => r.cards))].slice(0, 3))} before swinging. ${R[0].cards.length > 1 ? 'They' : 'It'} did nothing for the swings, and it shows them how much DON!! you have left. Swing first when the order makes no other difference.` });
-  return { curve: C, story, shifts: big, opening: opening(game, me), tempo: T, reveals: R, cards: cards(game, me), plan: plan(game, me), triggers: trig ? { mine: trig[me], theirs: trig[3 - me] } : null, lessons, model: M ? { games: M.games, auc: M.auc } : null };
+  return { curve: C, story, shifts: big, opening: opening(game, me), tempo: T, reveals: R, cards: cards(game, me), plan: plan(game, me), triggers: trig ? { mine: trig[me], theirs: trig[3 - me] } : null, lessons, model: V && V.ready() ? V.info() : M ? { games: M.games, auc: M.auc } : null };
 }
 /* the same facts as plain lines for the written review */
 function text(I) {
-  if (!I) return ''; const L = ['WHO WAS AHEAD (estimate at the start of each turn, from the player\u2019s side; the model does not know card effects still to come): ' + I.curve.map(c => `turn ${c.n} ${pc(c.s)}`).join(', ')]; if (I.story) L.push(I.story);
+  if (!I) return ''; const L = ['WHO WAS AHEAD (estimate at the start of each turn, from the player\u2019s side; learned from simulated games): ' + I.curve.map(c => `turn ${c.n} ${pc(c.s)}`).join(', ')]; if (I.story) L.push(I.story);
   I.shifts.forEach(s => L.push(`BIG SHIFT ${s.title}. ${s.text}`)); if (I.opening) L.push('OPENING HAND: ' + I.opening.hand.map(nm).join(', ') + '. ' + I.opening.text); if (I.plan) L.push('SPEED: ' + I.plan.text); if (I.tempo) L.push(`DON!! USED: ${pc(I.tempo.usedShare)} of what was available. By turn: ` + I.tempo.rows.map(r => `turn ${r.n} used ${r.used} of ${r.don}, played ${r.plays.map(nm).join(' and ') || 'nothing'}, ${r.swings} swings`).join('; '));
   if (I.cards.best.length) L.push('CARDS THAT DID THE WORK: ' + I.cards.best.map(c => `${c.name}: ${c.swings} swings, ${c.hits} got through, ${c.drew} cards or Blockers used to stop it`).join('; ')); if (I.cards.stuck.length) L.push('STUCK IN HAND: ' + I.cards.stuck.map(c => `${c.name}, cost ${c.cost}, ${c.turns} of the player\u2019s turns`).join('; ')); if (I.triggers) L.push(`TRIGGERS USED: player ${I.triggers.mine}, opponent ${I.triggers.theirs}`); I.lessons.forEach(l => L.push(`${l.title}. ${l.text}`)); return L.join('\n');
 }

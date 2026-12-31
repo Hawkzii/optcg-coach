@@ -6,7 +6,6 @@
 'use strict';
 const comb = (n, k) => { if (k < 0 || k > n) return 0; let r = 1; for (let i = 1; i <= k; i++) r = r * (n - k + i) / i; return r; };
 // How much each life card is worth, in "cards". The last ones matter most. A judgement, not a fact.
-// o.cw: what one card is worth to the player who is defending. A deck that draws a lot misses a card less.
 const LIFE = [0, 3, 5, 6.5, 7.7, 8.7, 9.6, 10.4, 11.2, 12, 12.8];
 const WIN = 20;
 class Budget extends Error {}
@@ -31,7 +30,7 @@ class Solver {
   }
   tick() { if ((++this.ticks & 1023) === 0 && Date.now() > this.deadline) throw new Budget('time'); }
   key(life, h, p, blk, don) { let k = life; k = k * 8 + blk; k = k * 16 + don; for (const x of h) k = k * 20 + x; for (const x of p) k = k * 51 + x; return k > 9e15 ? [life, h, p, blk, don].join() : k; }
-  leaf(win, life, cards, blk) { return this.lethal ? (win ? 1 : 0) : (win ? WIN : -(LIFE[Math.min(life, 10)] + cards * (this.o.cw || 1) + 1.5 * blk * 0)); }
+  leaf(win, life, cards, blk) { return this.lethal ? (win ? 1 : 0) : (win ? WIN : -(LIFE[Math.min(life, 10)] + cards + 1.5 * blk * 0)); }
   subsets(h, need, don) {
     const k = h.join() + '|' + need + '|' + don; let r = this.subs.get(k); if (r) return r; r = [];
     const use = new Array(this.T).fill(0);

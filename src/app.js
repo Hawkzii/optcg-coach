@@ -173,7 +173,7 @@ async function startReview(text, o = {}) {
   if (!o.quiet) { location.hash = 'review'; $('main').scrollTop = 0; } view();
   try {
     const r = await reader.call('review', [text, me], p => { if (my === token) { R.prog = p; tick(); } }); if (my !== token) return;
-    R.game = { ...g, ...r.game, turns: g.turns.map((t, i) => ({ ...t, ...(r.game.turns || [])[i] })) }; R.review = r.review; R.report = report(R); try { R.ins = Insight.read(R.game, me); } catch (e) { R.ins = null; } R.state = 'done'; R.pop = true; pick0(R);
+    R.game = { ...g, ...r.game, turns: g.turns.map((t, i) => ({ ...t, ...(r.game.turns || [])[i] })) }; R.review = r.review; R.report = report(R); R.game.ahead = R.lines.ahead?.p; try { R.ins = Insight.read(R.game, me); } catch (e) { R.ins = null; } R.state = 'done'; R.pop = true; pick0(R);
   } catch (e) { if (my !== token || e.message === 'stopped') return; R.state = 'error'; R.err = e.message; return view(); }
   view(); R.pop = false; await save(R); if (o.src && !o.eg && PREF.notify !== false) P.notify?.(`${R.report.result === 'win' ? 'Win' : R.report.result === 'loss' ? 'Loss' : 'Match'} reviewed. ${R.report.headline}`)?.catch?.(() => { });
   deepen(R, my); if (!o.eg && !o.quiet && !R.ai && PREF.autoWrite) fullJob.then(() => { if (my === token && !R.ai) writeReview(R); });
@@ -183,17 +183,22 @@ async function save(R) {
   if (R.eg || R.me !== 1) return; const old = DATA.games.find(g => g.id === R.id);
   const doc = { ...C.record(R.report, R.game, R.review), strip: R.report.turns.map(t => [t.mine ? 1 : 0, t.quality, t.life?.me ?? '', t.life?.opp ?? ''].join('|')), headline: R.report.headline, drills: JSON.stringify((R.report.drills || []).slice(0, 4)) };
   doc.at = old?.at || (R.mtime ? new Date(WEB && R.src ? playedAt({ name: R.src, lastModified: R.mtime }) : R.mtime) : new Date()).toISOString();
-  const was = SY ? await idb.get(R.id) : null, more = !SY?.has(R.id) || Object.keys(R.lines).length > Object.keys(was?.lines || {}).length;
+  const was = SY ? await idb.get(R.id) : null, more = !SY?.has(R.id) || Object.keys(R.lines).filter(k => +k).length > Object.keys(was?.lines || {}).length;
   await idb.put({ id: R.id, text: R.text, lines: R.lines, ...(R.ai ? { ai: R.ai } : null) }); LOGS.add(R.id);
   await store.put('games', R.id, doc); R.saved = true; due(R.src, false); if (more) SY?.mark('l', R.id);
 }
 /* saved play-outs where the computer won (or lost) everything say nothing; drop them so they are worked out again */
-const goodLines = L => Object.fromEntries(Object.entries(L || {}).filter(([, r]) => !r?.lines?.length || r.lines.some(l => l.judged) || Math.max(...r.lines.map(l => l.win)) >= .08));
+const goodLines = L => Object.fromEntries(Object.entries(L || {}).filter(([, r]) => (r?.pro || !proOk()) && (!r?.lines?.length || r.lines.some(l => l.judged) || Math.max(...r.lines.map(l => l.win)) >= .08)));
 async function gameFile(id) { let r = await idb.get(id); if (!r && SY?.has(id)) { toast('Getting that match from your other device.'); try { r = await SY.log(id); } catch (e) { toast(e.message); return null; } if (r) await idb.put({ id, text: r.text, lines: r.lines, ...(r.ai ? { ai: r.ai } : null) }); } if (!r || typeof r.text !== 'string') { toast('This device does not have that match file. Add the file again to see every turn.'); return null; } return r; }
 async function openGame(id) { const r = await gameFile(id); if (r) startReview(r.text, { lines: goodLines(r.lines), ai: r.ai }); }
 
 /* whole turns on the full rules engine, one at a time, best use of each core */
 let FW = null, fullJob = Promise.resolve();
+/* the trained player is a 25 MB file, kept by the browser after the first time. Phones and data savers keep the lighter computer player */
+let PRO = null; const NETDIR = window.SWING_WEB?.net, proOk = () => !!NETDIR && PRO !== false && !navigator.connection?.saveData && !(navigator.deviceMemory < 4) && !/Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+async function pro(H) {
+  if (!proOk()) return null; if (PRO) return PRO; try { const base = new URL(NETDIR.dir, document.baseURI).href, a = await H[0].call('pro', [base, NETDIR.tuned]), k = a.gpu ? 1 : Math.min(3, H.length); await Promise.all(H.slice(1, k).map(h => h.call('pro', [base, NETDIR.tuned]))); return PRO = { gpu: a.gpu, k }; } catch (e) { console.warn('trained player', e.message); PRO = false; return null; }
+}
 function helpers() { if (FW) return FW; const n = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)); FW = Array.from({ length: n }, () => maker('fullworker.js')); return FW; }
 const deepen = async (R, my) => { let T = []; try { T = C.plan?.(R.game, R.review) || []; } catch (e) { } R.todo = T.filter(n => !R.lines[n]); R.total = R.todo.length; pump(R, my); };
 function pump(R, my) {
@@ -202,7 +207,10 @@ function pump(R, my) {
       const turn = R.todo.shift(); if (R.lines[turn]) continue; R.busy = turn; R.bp = 0; tick(true);
       try {
         const H = helpers(), alive = () => { if (my !== token || R.halt) throw Error('stopped'); }; await Promise.all(H.map(h => h.call('load', [R.text]))); alive();
-        const r = await Full.compare((i, fn, ...a) => { alive(); return H[i].call(fn, [turn, ...a]); }, H.length, { ms: 40000 }, p => { R.bp = p; if (my === token) tick(); }); alive();
+        const ex = (i, fn, ...a) => { alive(); return H[i].call(fn, [turn, ...a]); }, on = p => { R.bp = p; if (my === token) tick(); }, P = await pro(H); alive(); let r = null;
+        if (P && !R.lines.ahead) try { const p = await H[0].call('ahead', []); alive(); if (Object.keys(p).length > 2) { R.lines.ahead = { pro: true, lines: [], p }; R.game.ahead = p; R.ins = Insight.read(R.game, R.me); view(); } } catch (e) { alive(); }
+        if (P) try { r = await Full.comparePro(ex, P.k, { ms: 40000, gpu: P.gpu }, on); } catch (e) { alive(); if (/starting board|does not know/.test(e.message)) throw e; console.warn('trained player', e.message); if (e.message === 'too slow') PRO = false; }
+        r ||= await Full.compare(ex, H.length, { ms: 40000 }, on); alive();
         R.lines[turn] = r; const rp = report(R); R.report = rp; if (!rp.moments.some(m => m.id === R.mi)) { const m = rp.moments.find(m => m.turn === R.sel); R.mi = m ? m.id : null; } await save(R);
       } catch (e) { if (e.message !== 'stopped') { R.bad = { ...R.bad, [turn]: e.message }; if (/does not know|could not start/.test(e.message)) { R.deepErr = e.message; R.todo = []; } } }
       R.busy = null; if (my === token) { view(); if (WG?.id === R.id) RP?.refresh(); }
@@ -262,7 +270,7 @@ function aheadHtml(R) {
   return `<div class="pn pad ahead" style="margin-top:16px"><div class="row sp"><h2>Who was ahead</h2><span class="dim">${esc(I.story || '')}</span></div>
    <div class="ahg"><span class="ahl"><b>You</b><i>Even</i><b>Them</b></span><div class="ahc" role="img" aria-label="Your estimated chance to win by turn: ${esc(C.map(c => `turn ${c.n} ${Math.round(c.s * 100)}%`).join(', '))}"><svg viewBox="0 0 100 100" preserveAspectRatio="none"><defs><clipPath id="ahu"><rect width="100" height="50"/></clipPath><clipPath id="ahd"><rect y="50" width="100" height="50"/></clipPath></defs><path class="u" clip-path="url(#ahu)" d="${d}L${x(end.n)} 50L${x(C[0].n)} 50Z"/><path class="d" clip-path="url(#ahd)" d="${d}L${x(end.n)} 50L${x(C[0].n)} 50Z"/><path class="m" d="M0 50H100"/><path class="l" d="${d}"/></svg>${C.map(c => `<button class="ahp ${c.n === R.sel ? 'on' : ''}" data-a="turn" data-v="${c.n}" style="left:${x(c.n)}%;top:${y(c.s)}%" title="Turn ${c.n}: about ${Math.round(c.s * 100)}%" aria-label="Turn ${c.n}, about ${Math.round(c.s * 100)}%"></button>`).join('')}</div></div>
    ${I.shifts.length ? `<div class="shifts">${I.shifts.map(s => `<div><h3 class="${s.up ? 'cool' : 'w2'}">${s.up ? 'You pulled ahead' : 'It slipped'}</h3><p><b>${esc(s.title)}</b></p><p>${esc(s.text)}</p><p class="sm">${turnLinks(s.turns)}</p></div>`).join('')}</div>` : '<p class="dim" style="margin-top:12px">No single round changed the game much.</p>'}
-   <p class="sm dim" style="margin-top:12px">An estimate from every card in both hands and on both boards, plus Life and DON!!, learned from ${(I.model.games + (I.model.self || 0)).toLocaleString()} full games${I.model.tests ? ` and ${I.model.tests.toLocaleString()} test positions` : ''} on the rules engine. Basic computer players played those games, so read it as a guide. The Leaders start level here.</p></div>`;
+   <p class="sm dim" style="margin-top:12px">${R.game.ahead ? 'The line comes from the trained player, a neural network that learned by playing itself. At the start of each turn it looks at what the player about to move can see and says how likely they are to win. The reasons under it come from the card values.' : `An estimate from every card in both hands and on both boards, plus Life and DON!!. A trained player taught it by judging ${(I.model.teacherSpots || 0).toLocaleString()} positions from its own games. The Leaders start level here.`}</p></div>`;
 }
 const thumbs = a => `<span class="hand">${a.map(id => `<button class="hc" data-a="peek" data-v="${esc(id)}" title="${esc(nm(id))}" aria-label="${esc(nm(id))}">${artBox(id, 'md')}<span>${esc(nm(id))}</span></button>`).join('')}</span>`;
 function useHtml(R) {
@@ -314,7 +322,7 @@ function deepHtml(R) {
 /* on a narrow screen keep the chosen turn in view */
 function center(el) { const b = el.querySelector('.tlscroll'), c = b?.querySelector('.clip.on'); if (b && b.scrollWidth > b.clientWidth) b.scrollLeft = c ? c.offsetLeft - b.clientWidth / 2 : b.scrollWidth; }
 function engHtml(R) {
-  const done = Object.keys(R.lines).length, left = (R.todo?.length || 0) + (R.busy ? 1 : 0);
+  const done = Object.keys(R.lines).filter(k => +k).length, left = (R.todo?.length || 0) + (R.busy ? 1 : 0);
   if (R.busy) return `<div class="eng"><span class="spin"></span><span>Playing out turn ${esc(R.busy)} with full card effects and Triggers, <span class="engp">0%</span>. ${left > 1 ? `${plural(left - 1, 'more turn')} after it. ` : ''}The review updates as it goes.</span><button class="link" data-a="halt">Stop</button></div>`;
   if (R.halt && left) return `<div class="eng"><span>Stopped with ${plural(left, 'turn')} left to play out.</span><button class="link" data-a="resume">Continue</button></div>`;
   if (R.deepErr) return `<div class="eng">Card effects could not be checked. ${esc(R.deepErr)}</div>`;
@@ -343,7 +351,7 @@ function inspect(R, m, t) {
 }
 function fullHtml(r) {
   const pl = r.lines.find(l => l.played), up = r.lines.filter(l => l.sure), rest = r.lines.filter(l => !l.played && !l.sure), one = l => `<div class="ln3"><p style="margin-bottom:8px"><b class="num">${pct(l.win)}</b> <span class="dim">give or take ${Math.max(1, Math.round(l.err * 100))}. ${l.played ? 'What you played.' : l.sure ? `About ${Math.round(l.gain * 100)} points better.` : 'Not clearly different.'}</span></p><div class="side ${l.sure ? 'bt' : ''}">${stepsHtml(l.steps.length ? l.steps : ['End the turn'])}</div></div>`;
-  const J = r.lines.some(l => l.judged); return `<p>${up.length ? (J ? 'These left you clearly better off than what you played.' : 'These won clearly more often than what you played.') : !J && pl && pl.win < .03 && r.lines[0].win < .03 ? 'No line it tried wins often from this board. The match was mostly decided earlier.' : 'Nothing it tried beat your line by enough to be sure.'}</p>${pl ? one(pl) : ''}${(up.length ? up.slice(0, 3) : rest.slice(0, 1)).map(one).join('')}<p class="sm dim" style="margin-top:8px">${esc(r.tried)} different turns tried, ${J ? `${esc(pl?.games)} shuffles for each line above. The computer can\u2019t play this deck well enough to finish the games for you, so each line is judged by the position it leaves after their reply.` : `${esc(pl?.games)} full games for each line above. A rules-based AI plays both sides, so compare lines with each other and don\u2019t read these as your true win rate.`}</p>`;
+  const J = r.lines.some(l => l.judged); return `<p>${up.length ? (J ? 'These left you clearly better off than what you played.' : 'These won clearly more often than what you played.') : !J && pl && pl.win < .03 && r.lines[0].win < .03 ? 'No line it tried wins often from this board. The match was mostly decided earlier.' : 'Nothing it tried beat your line by enough to be sure.'}</p>${pl ? one(pl) : ''}${(up.length ? up.slice(0, 3) : rest.slice(0, 1)).map(one).join('')}<p class="sm dim" style="margin-top:8px">${esc(r.tried)} different turns tried, ${J ? `${esc(pl?.games)} shuffles for each line above. ${r.pro ? `A trained player, a neural network that beat the basic computer in 291 of 297 test games, wrote the ideas, answered for your opponent and judged the position each line leaves.${r.lines.some(l => l.ai) ? ' It sees only what you could see.' : ''}` : 'The computer can\u2019t play this deck well enough to finish the games for you, so each line is judged by the position it leaves after their reply.'}` : `${esc(pl?.games)} full games for each line above. A rules-based AI plays both sides, so compare lines with each other and don\u2019t read these as your true win rate.`}</p>`;
 }
 
 /* ---------- home ---------- */
@@ -706,7 +714,7 @@ async function startRead(side) {
   const w = WG; if (!w || readOf(side) || w.reads[side]?.busy) return; const X = w.reads[side] = { busy: true, prog: 0 };
   try {
     WR ??= maker('worker.js'); const r = await WR.call('review', [w.text, side], p => { X.prog = p; if (WG === w) { const e = document.querySelector('.wcoach .rdp'); if (e) e.textContent = Math.round(p * 100) + '%'; } });
-    const R = { id: w.id, me: side, text: w.text, lines: side === w.me ? w.lines || {} : {}, game: { ...w.game, ...r.game, turns: w.game.turns.map((t, i) => ({ ...t, ...(r.game.turns || [])[i] })) }, review: r.review }; R.report = report(R); try { R.ins = Insight.read(R.game, side); } catch (e) { R.ins = null; } w.reads[side] = R;
+    const R = { id: w.id, me: side, text: w.text, lines: side === w.me ? w.lines || {} : {}, game: { ...w.game, ...r.game, turns: w.game.turns.map((t, i) => ({ ...t, ...(r.game.turns || [])[i] })) }, review: r.review }; R.report = report(R); R.game.ahead = R.lines.ahead?.p; try { R.ins = Insight.read(R.game, side); } catch (e) { R.ins = null; } w.reads[side] = R;
   } catch (e) { w.reads[side] = { err: e.message }; }
   if (WG === w) { RP.refresh(); if (CH.open) vChat(); }
 }

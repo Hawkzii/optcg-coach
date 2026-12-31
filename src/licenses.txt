@@ -1,5 +1,7 @@
 cards.json is made from the English card data in punk-records (https://github.com/buhbbl/punk-records), licensed under the GNU Affero GPL v3 (https://www.gnu.org/licenses/agpl-3.0.html). The script that makes it is tools/update.mjs in this site's source.
 
+The trained player (scorer-model.json and scorer-adapter files) is model-v74-ppo from open-optcg (https://github.com/daavoo/open-optcg), MIT licensed.
+
 Tournament results come from Limitless (https://play.limitlesstcg.com).
 
 The typeface is Archivo (https://github.com/Omnibus-Type/Archivo), SIL Open Font License 1.1.

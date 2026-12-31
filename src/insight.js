@@ -20,8 +20,8 @@ const NAMES = { life: 'life', cards: 'cards in hand', board: 'the board', don: '
 function curve(game, me) {
   const out = []; if (!M) return out;
   for (const T of game.turns) {
-    if (T.n < 2 || !T.start) continue; const mine = T.owner === me, a = side(T.start[me]), b = side(T.start[3 - me], true), J = V && V.ready() && game.leaders[1] && game.leaders[2] ? V.fromLog(T.start, game.leaders, T.owner, T.n, V.burns(game, T.n)) : null, p = J ? V.parts(J) : mine ? parts(T.n, a, b, game.first === me ? 1 : 0) : parts(T.n, b.map((v, i) => i === 4 ? b[1] * .8 : v), a, game.first && game.first !== me ? 1 : 0), z = sum(Object.values(p)), s = mine ? 1 : -1;
-    out.push({ n: T.n, mine, p: sig(s * z), parts: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, s * v])), me: a, opp: b });
+    if (T.n < 2 || !T.start) continue; const mine = T.owner === me, a = side(T.start[me]), b = side(T.start[3 - me], true), J = V && V.ready() && game.leaders[1] && game.leaders[2] ? V.fromLog(T.start, game.leaders, T.owner, T.n, V.burns(game, T.n)) : null, p = J ? V.parts(J) : mine ? parts(T.n, a, b, game.first === me ? 1 : 0) : parts(T.n, b.map((v, i) => i === 4 ? b[1] * .8 : v), a, game.first && game.first !== me ? 1 : 0), z = sum(Object.values(p)), s = mine ? 1 : -1, net = game.ahead && game.ahead[T.n];
+    out.push({ n: T.n, mine, p: net > 0 && net < 1 ? (mine ? net : 1 - net) : sig(s * z), parts: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, s * v])), me: a, opp: b });
   }
   // whoever is about to move looks better at that instant, so the line that is shown is the middle of two readings in a row
   const lg = p => Math.log(Math.max(.003, p) / Math.max(.003, 1 - p)); out.forEach((c, i) => { const q = out[i + 1] || null; c.s = q ? sig((lg(c.p) + lg(q.p)) / 2) : c.p; });

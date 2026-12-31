@@ -6,7 +6,7 @@
   const M = document.querySelector('meta[name="swing"]'), cfg = JSON.parse(M.content), canPick = typeof window.showDirectoryPicker === 'function', ROOT = '/sim', SETTINGS = '/home/.config/SwingCoach/settings.json';
   window.SWING_APP = true; const store = { open: () => new Promise((ok, no) => { const r = indexedDB.open('swingcoach-folder', 1); r.onupgradeneeded = () => r.result.createObjectStore('h'); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }), async run(mode, f) { const d = await this.open(); return new Promise((ok, no) => { const r = f(d.transaction('h', mode).objectStore('h')); r.onsuccess = () => ok(r.result); r.onerror = () => no(r.error); }); } };
   let home = null, mount = ''; /* the picked folder, and where it sits inside the sim folder if the player picked a folder further in */
-  const err = c => Object.assign(Error(c + ': '), { code: c }), W = window.SWING_WEB = { canPick, build: cfg.build, base: cfg.base, cards: cfg.cards, folder: '', moved: location.hostname === 'optcg-coach.pages.dev' ? 'https://tcgswing.com/' : '' };
+  const err = c => Object.assign(Error(c + ': '), { code: c }), W = window.SWING_WEB = { canPick, build: cfg.build, base: cfg.base, net: cfg.net, cards: cfg.cards, folder: '', moved: location.hostname === 'optcg-coach.pages.dev' ? 'https://tcgswing.com/' : '' };
   const kids = async h => { const o = []; for await (const [name, x] of h.entries()) o.push({ name, h: x, dir: x.kind === 'directory' }); return o; };
   const has = async (h, re) => (await kids(h)).find(e => e.dir && re.test(e.name));
   /* find the folder that holds CombatLogs: the picked one, one it sits in, or one a few levels down */

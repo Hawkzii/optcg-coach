@@ -1,0 +1,18 @@
+# The timer for the live site. It saves the time of day in one small file, and that save makes Cloudflare rebuild the site
+# with the newest tournaments, cards and rules (npm run cloud). It needs no secret of ours.
+name: Twice a day
+on:
+  schedule: [{ cron: '17 9,21 * * *' }]
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: { group: daily, cancel-in-progress: false }
+jobs:
+  tick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          date -u +%FT%TZ > data/tick.txt
+          git config user.name 'swing-coach' && git config user.email 'actions@users.noreply.github.com'
+          git add data/tick.txt && git commit -qm "Daily update" && git pull -q --rebase && git push -q

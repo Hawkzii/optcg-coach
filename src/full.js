@@ -94,13 +94,45 @@ async function proRun(g, T, plans, seeds, ms, wide, need = 1) {
 }
 /* who the trained player thinks is ahead at the start of every turn, from the seat about to move */
 async function proAhead(g) { const p = {}; for (const T of g.turns) { if (!T.start || T.n < 2) continue; try { const st = O.importPosition(snapshot(g, T)).state, s = 'p' + T.owner; p[T.n] = Math.round((await (await root.Pro.seat(st.players[s].leaderCardNumber, deckOf(st, s))).win(O.observe(st, s))) * 1000) / 1000; } catch (e) { } } return p; }
+/* --- their swing, my answer: the same idea for blocks and counters. Steps: B:card blocks, C:card counters, from a card or an event --- */
+const dsig = (st, a) => a.type === 'block' ? 'B:' + codeOf(st, a.blockerInstanceId) : a.type === 'counter' ? (a.targetInstanceId ? null : 'C:' + codeOf(st, a.cardInstanceId)) : a.type === 'activate-counter-event' ? 'C:' + a.sourceCardNumber : null;
+const asked = (s, seat) => (s.phase === 'block' || s.phase === 'counter') && s.activePlayer === seat && !s.pendingEffect;
+function swingAt(g, T, i) {
+  const x = T.attacks[i]; if (!x || !x.before) throw Error('no board for this swing'); const st = O.importPosition(snapshot(g, { ...T, start: x.before })).state, want = 'S:' + (x.attacker === g.leaders[x.by] ? 'L' : x.attacker) + '>' + (x.leader ? 'L' : x.target);
+  if (!O.getLegalActions(st, st.activePlayer).some(a => a.type === 'attack' && sig(st, a) === want)) throw Error('this swing can not be set up'); return { x, st, want, seat: 'p' + (3 - T.owner) };
+}
+const swing = (st, want) => act(st, O.getLegalActions(st, st.activePlayer).find(a => a.type === 'attack' && sig(st, a) === want));
+async function answerOut(st, want, seat, plan, ag, info, stop) {
+  let s = swing(st, want), left = plan ? plan.slice() : null, made = [], over = false, n = 0; const turn = st.turn;
+  while (s.phase !== 'finished' && n++ < 1200) {
+    if (!over && s.phase === 'main') { over = true; if (!plan) return made; if (left.length) info.skipped += left.length; } const v = over && stop ? stop(s) : null; if (v) return v; let a;
+    if (!over && asked(s, seat)) { const la = O.getLegalActions(s, seat); if (left) { a = la.filter(z => left.includes(dsig(s, z))); if (a.length > 1 && a.some(z => z.type !== 'counter' && z.type !== 'block')) { const c = await choose(ag, s); a = a.find(z => z.actionId === c.actionId) || a[0]; } else a = a[0]; if (a) left.splice(left.indexOf(dsig(s, a)), 1); else a = la.find(z => z.type === 'pass') || la[0]; } else { a = await choose(ag, s); const k = dsig(s, a); if (k) made.push(k); else if (a.type === 'counter') return null; } } else a = await choose(ag, s);
+    s = act(s, a); if (info && s.phase === 'finished' && s.turn === turn && s.winner !== seat) info.now = true;
+  } return plan ? (s.winner ? (s.winner === seat ? 1 : 0) : .5) : made;
+}
+const dwords = p => { const b = p.filter(x => x[0] === 'B'), c = p.filter(x => x[0] !== 'B').map(x => nm(x.slice(2))), q = [...new Set(c)].map(n => { const k = c.filter(y => y === n).length; return k > 1 ? `${k} ${n}` : n; }); return [...b.map(x => 'Block with ' + nm(x.slice(2))), ...(q.length ? ['Counter with ' + q.join(' and ')] : []), ...(p.length ? [] : ['Take it'])]; };
+/* ideas for the answer: what was done, taking it, every blocker, the cheapest ways to counter, and what the trained player would do */
+async function defPrep(g, T, i, o = {}) {
+  const { x, st, want, seat } = swingAt(g, T, i), S = await seats(st), L = new Map(), key = p => p.slice().sort().join('|'), add = (p, f) => { const k = key(p); if (L.has(k)) Object.assign(L.get(k), f); else L.set(k, { plan: p, ...f }); };
+  add([...(x.blocked ? ['B:' + x.blocked] : []), ...x.counters.map(c => 'C:' + c.code)], { played: true }); add([], {});
+  let s = swing(st, want), n = 0; const ag0 = pair(S, 0), need = []; while (n++ < 20 && s.phase !== 'main' && s.phase !== 'finished') { const la = O.getLegalActions(s, s.activePlayer); if (asked(s, seat)) { for (const a of la) if (a.type === 'block') add([dsig(s, a)], {}); if (s.phase === 'counter') { const P = la.find(a => a.type === 'pass'), m = P && /([0-9]+) more Counter/.exec(P.summary || ''), gap = m ? Math.ceil(+m[1] / 1000) : 0, C = la.filter(a => a.type === 'counter' && !a.targetInstanceId).map(a => [dsig(s, a), a.counterPower / 1000]); if (gap) { const go = (k, left, p, lo) => { if (left <= 0) { if (lo + left > 0) need.push(p); return; } if (p.length > 3) return; for (let j = k; j < C.length; j++) go(j + 1, left - C[j][1], [...p, C[j][0]], Math.min(lo, C[j][1])); }; go(0, gap, [], 9); } break; } s = act(s, la.find(a => a.type === 'pass') || la[0]); } else s = act(s, await choose(ag0, s)); }
+  const few = Math.min(...need.map(p => p.length)); for (const p of need.filter(p => p.length <= few + 1).sort((a, b) => a.length - b.length)) if (L.size < 11) add(p, {});
+  for (const [k, temp] of [[0, 0], [1, .8], [2, 1.1], [3, 1.3]]) { const R = rng(90 + k * 17), p = await answerOut(reshuffle(st, seat, R), want, seat, null, pair(S, temp, R, seat), {}); if (p) add(p, k ? {} : { ai: true }); }
+  return [...L.values()].map(l => ({ ...l, steps: dwords(l.plan) }));
+}
+async function defRun(g, T, i, plans, seeds, ms, wide, need = 1) {
+  const { st, want, seat } = swingAt(g, T, i), S = await seats(st), ag = pair(S, 0), t0 = Date.now(), out = plans.map(() => ({ r: [], now: 0, skipped: 0 }));
+  const stop = s => s.turn > st.turn && s.activePlayer === seat && O.getLegalActions(s, seat).length > 1 ? S[seat].win(O.observe(s, seat)) : null;
+  for (let j = 0; j < seeds.length; j += wide || 1) { if (j && Date.now() - t0 > (j < need ? ms * 3 : ms)) break; const set = seeds.slice(j, j + (wide || 1)), R = await Promise.all(set.flatMap(sd => plans.map(async p => { const info = { skipped: 0 }; return { v: await answerOut(reshuffle(st, seat, rng(sd)), want, seat, p, ag, info, stop), info }; }))); R.forEach((z, k) => { const o = out[k % plans.length]; o.r.push(z.v); o.now += z.info.now ? 1 : 0; o.skipped += z.info.skipped; }); } return out;
+}
 const sdev = a => { const m = a.reduce((x, y) => x + y, 0) / Math.max(1, a.length); return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / Math.max(1, a.length - 1)); };
 async function comparePro(ex, K, o = {}, progress = () => {}) {
-  const t0 = Date.now(), W = o.gpu ? 6 : 1, ms = o.ms || 40000, all = await ex(0, 'proPrep', { wide: W, drafts: o.gpu ? 24 : 16, ms: ms * .25 }), mean = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length); let live = all.slice(), sd = 1; const pl = all.find(l => l.played);
-  const round = async (n, budget, need) => { const parts = await Promise.all(Array.from({ length: K }, (_, k) => ex(k, 'proRun', live.map(l => l.plan), Array.from({ length: Math.ceil(n / K) }, () => sd++ * 7919), budget, W, Math.ceil(need / K)))); live.forEach((l, i) => { l.r = (l.r || []).concat(parts.flatMap(p => p[i].r)); l.now = parts.reduce((a, p) => a + p[i].now, 0); l.skipped = parts.reduce((a, p) => a + p[i].skipped, 0) / Math.max(1, l.r.length); }); };
+  const at = o.at == null ? [] : [o.at], [fP, fR] = at.length ? ['defPrep', 'defRun'] : ['proPrep', 'proRun'];
+  const t0 = Date.now(), W = o.gpu ? 6 : 1, ms = o.ms || 40000, all = await ex(0, fP, ...at, { wide: W, drafts: o.gpu ? 24 : 16, ms: ms * .25 }), mean = a => a.reduce((x, y) => x + y, 0) / Math.max(1, a.length); let live = all.slice(), sd = 1; const pl = all.find(l => l.played);
+  const round = async (n, budget, need) => { const parts = await Promise.all(Array.from({ length: K }, (_, k) => ex(k, fR, ...at, live.map(l => l.plan), Array.from({ length: Math.ceil(n / K) }, () => sd++ * 7919), budget, W, Math.ceil(need / K)))); live.forEach((l, i) => { l.r = (l.r || []).concat(parts.flatMap(p => p[i].r)); l.now = parts.reduce((a, p) => a + p[i].now, 0); l.skipped = parts.reduce((a, p) => a + p[i].skipped, 0) / Math.max(1, l.r.length); }); };
   const cut = n => { const s = live.slice().sort((a, b) => mean(b.r) - mean(a.r)); live = s.slice(0, n); if (!live.includes(pl)) live.push(pl); };
-  progress(.2); await round(o.gpu ? 12 : 6, ms * .3, 4); progress(.5); cut(4); for (const l of live) l.r = []; await round(o.gpu ? 64 : 48, ms * .45, 9); progress(1); if (pl.r.length < 8) throw Error('too slow');
-  const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, judged: true, pro: true, err: Math.max(.02, 2 * sdev(l.r) / Math.sqrt(Math.max(1, l.r.length))), now: l.now / Math.max(1, l.r.length), skipped: l.skipped, gain: av, sure: !l.played && n >= 8 && av > 2.4 * se && av > .03 }; }).sort((a, b) => b.win - a.win);
+  progress(.2); await round(o.gpu ? 12 : 6, ms * .3, 4); progress(.5); cut(4); for (const l of live) l.r = []; await round(o.gpu ? 64 : 48, ms * .45, at.length ? 16 : 9); progress(1); if (pl.r.length < 8) throw Error('too slow');
+  const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, judged: true, pro: true, err: Math.max(.02, 2 * sdev(l.r) / Math.sqrt(Math.max(1, l.r.length))), now: l.now / Math.max(1, l.r.length), skipped: l.skipped, gain: av, sure: !l.played && n >= (at.length ? 16 : 8) && av > 2.4 * se && av > .03 }; }).sort((a, b) => b.win - a.win);
   return { lines, tried: all.length, ms: Date.now() - t0, pro: true };
 }
 const known = c => !!O.cards.get(c);
@@ -117,5 +149,5 @@ async function compare(ex, K, o = {}, progress = () => {}) {
   const lines = live.map(l => { const n = Math.min(l.r.length, pl.r.length), d = Array.from({ length: n }, (_, j) => l.r[j] - pl.r[j]), av = mean(d), se = Math.sqrt(d.reduce((x, y) => x + (y - av) ** 2, 0) / Math.max(1, n - 1) / Math.max(1, n)), w = mean(l.r); return { played: !!l.played, ai: !!l.ai, steps: l.steps, plan: l.plan, win: w, games: l.r.length, ...(judged ? { judged } : {}), err: 2 * Math.sqrt(Math.max(.005, w * (1 - w)) / Math.max(1, l.r.length)), now: l.now, skipped: l.skipped, gain: av, sure: !l.played && n >= 30 && av > 2.2 * se && av > .02 }; }).sort((a, b) => b.win - a.win);
   return { lines, tried: all.length, ms: Date.now() - t0 };
 }
-const api = { x: { rng, reshuffle, draft, playout, look, agents, sig }, prep, run, compare, proAhead, proPrep, proRun, comparePro, snapshot, words, known, act, settle, O }; if (node) module.exports = api; else root.Full = api;
+const api = { x: { rng, reshuffle, draft, playout, look, agents, sig }, prep, run, compare, proAhead, proPrep, proRun, defPrep, defRun, comparePro, snapshot, words, known, act, settle, O }; if (node) module.exports = api; else root.Full = api;
 })(typeof self !== 'undefined' ? self : this);

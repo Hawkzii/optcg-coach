@@ -183,7 +183,7 @@ async function save(R) {
   if (R.eg || R.me !== 1) return; const old = DATA.games.find(g => g.id === R.id);
   const doc = { ...C.record(R.report, R.game, R.review), strip: R.report.turns.map(t => [t.mine ? 1 : 0, t.quality, t.life?.me ?? '', t.life?.opp ?? ''].join('|')), headline: R.report.headline, drills: JSON.stringify((R.report.drills || []).slice(0, 4)) };
   doc.at = old?.at || (R.mtime ? new Date(WEB && R.src ? playedAt({ name: R.src, lastModified: R.mtime }) : R.mtime) : new Date()).toISOString();
-  const was = SY ? await idb.get(R.id) : null, more = !SY?.has(R.id) || Object.keys(R.lines).filter(k => +k).length > Object.keys(was?.lines || {}).length;
+  const was = SY ? await idb.get(R.id) : null, size = L => Object.keys(L || {}).length + Object.keys(L?.def?.m || {}).length, more = !SY?.has(R.id) || size(R.lines) > size(was?.lines);
   await idb.put({ id: R.id, text: R.text, lines: R.lines, ...(R.ai ? { ai: R.ai } : null) }); LOGS.add(R.id);
   await store.put('games', R.id, doc); R.saved = true; due(R.src, false); if (more) SY?.mark('l', R.id);
 }
@@ -200,19 +200,21 @@ async function pro(H) {
   if (!proOk()) return null; if (PRO) return PRO; try { const base = new URL(NETDIR.dir, document.baseURI).href, a = await H[0].call('pro', [base, NETDIR.tuned]), k = a.gpu ? 1 : Math.min(3, H.length); await Promise.all(H.slice(1, k).map(h => h.call('pro', [base, NETDIR.tuned]))); return PRO = { gpu: a.gpu, k }; } catch (e) { console.warn('trained player', e.message); PRO = false; return null; }
 }
 function helpers() { if (FW) return FW; const n = Math.max(1, Math.min(6, (navigator.hardwareConcurrency || 4) - 1)); FW = Array.from({ length: n }, () => maker('fullworker.js')); return FW; }
-const deepen = async (R, my) => { let T = []; try { T = C.plan?.(R.game, R.review) || []; } catch (e) { } R.todo = T.filter(n => !R.lines[n]); R.total = R.todo.length; pump(R, my); };
+const deepen = async (R, my) => { let T = []; try { T = C.plan?.(R.game, R.review) || []; } catch (e) { } R.todo = T.filter(n => !R.lines[n]); if (proOk()) try { R.todo.push(...C.planDef(R.review).filter(q => !R.lines.def?.m[q])); } catch (e) { } R.total = R.todo.length; pump(R, my); };
+const redo = R => { const rp = report(R); R.report = rp; if (!rp.moments.some(m => m.id === R.mi)) { const m = rp.moments.find(m => m.turn === R.sel); R.mi = m ? m.id : null; } };
 function pump(R, my) {
   fullJob = fullJob.then(async () => {
     while (my === token && !R.halt && R.todo?.length) {
-      const turn = R.todo.shift(); if (R.lines[turn]) continue; R.busy = turn; R.bp = 0; tick(true);
+      const job = R.todo.shift(), [turn, at] = String(job).split(':').map(Number), D = at != null; if (D ? R.lines.def?.m[job] || PRO === false : R.lines[turn]) continue; R.job = job; R.busy = turn; R.bp = 0; tick(true);
       try {
         const H = helpers(), alive = () => { if (my !== token || R.halt) throw Error('stopped'); }; await Promise.all(H.map(h => h.call('load', [R.text]))); alive();
         const ex = (i, fn, ...a) => { alive(); return H[i].call(fn, [turn, ...a]); }, on = p => { R.bp = p; if (my === token) tick(); }, P = await pro(H); alive(); let r = null;
         if (P && !R.lines.ahead) try { const p = await H[0].call('ahead', []); alive(); if (Object.keys(p).length > 2) { R.lines.ahead = { pro: true, lines: [], p }; R.game.ahead = p; R.ins = Insight.read(R.game, R.me); view(); } } catch (e) { alive(); }
+        if (D) { if (P) { try { r = await Full.comparePro(ex, P.k, { ms: 12000, gpu: P.gpu, at }, on); } catch (e) { alive(); if (e.message === 'too slow') throw Error('skip'); r = { lines: [] }; } (R.lines.def ||= { pro: true, lines: [], m: {} }).m[job] = { lines: r.lines.slice(0, 5) }; const l = r.lines.find(l => l.played); if (l && !R.lines.def.m[job].lines.includes(l)) R.lines.def.m[job].lines.push(l); redo(R); await save(R); } throw Error('skip'); }
         if (P) try { r = await Full.comparePro(ex, P.k, { ms: 40000, gpu: P.gpu }, on); } catch (e) { alive(); if (/starting board|does not know/.test(e.message)) throw e; console.warn('trained player', e.message); if (e.message === 'too slow') PRO = false; }
         r ||= await Full.compare(ex, H.length, { ms: 40000 }, on); alive();
-        R.lines[turn] = r; const rp = report(R); R.report = rp; if (!rp.moments.some(m => m.id === R.mi)) { const m = rp.moments.find(m => m.turn === R.sel); R.mi = m ? m.id : null; } await save(R);
-      } catch (e) { if (e.message !== 'stopped') { R.bad = { ...R.bad, [turn]: e.message }; if (/does not know|could not start/.test(e.message)) { R.deepErr = e.message; R.todo = []; } } }
+        R.lines[turn] = r; redo(R); await save(R);
+      } catch (e) { if (e.message !== 'stopped' && e.message !== 'skip') { R.bad = { ...R.bad, [turn]: e.message }; if (/does not know|could not start/.test(e.message)) { R.deepErr = e.message; R.todo = []; } } }
       R.busy = null; if (my === token) { view(); if (WG?.id === R.id) RP?.refresh(); }
     }
   });
@@ -322,11 +324,11 @@ function deepHtml(R) {
 /* on a narrow screen keep the chosen turn in view */
 function center(el) { const b = el.querySelector('.tlscroll'), c = b?.querySelector('.clip.on'); if (b && b.scrollWidth > b.clientWidth) b.scrollLeft = c ? c.offsetLeft - b.clientWidth / 2 : b.scrollWidth; }
 function engHtml(R) {
-  const done = Object.keys(R.lines).filter(k => +k).length, left = (R.todo?.length || 0) + (R.busy ? 1 : 0);
-  if (R.busy) return `<div class="eng"><span class="spin"></span><span>Playing out turn ${esc(R.busy)} with full card effects and Triggers, <span class="engp">0%</span>. ${left > 1 ? `${plural(left - 1, 'more turn')} after it. ` : ''}The review updates as it goes.</span><button class="link" data-a="halt">Stop</button></div>`;
-  if (R.halt && left) return `<div class="eng"><span>Stopped with ${plural(left, 'turn')} left to play out.</span><button class="link" data-a="resume">Continue</button></div>`;
+  const done = Object.keys(R.lines).filter(k => +k).length, left = (R.todo?.length || 0) + (R.busy ? 1 : 0), def = Object.values(R.lines.def?.m || {}).filter(x => x.lines.length > 1).length, sw = /:/.test(R.job), jobs = T => { const d = T.filter(x => /:/.test(x)).length, t = T.length - d; return [t ? plural(t, 'more turn') : '', d ? plural(d, t ? 'swing at you' : 'more swing at you').replace(/^(\d+) (.*?)swing at yous$/, '$1 $2swings at you') : ''].filter(Boolean).join(' and '); };
+  if (R.busy) return `<div class="eng"><span class="spin"></span><span>${sw ? `Trying other answers to a swing on turn ${esc(R.busy)},` : `Playing out turn ${esc(R.busy)} with full card effects and Triggers,`} <span class="engp">0%</span>. ${left > 1 ? `${jobs(R.todo)} after it. ` : ''}The review updates as it goes.</span><button class="link" data-a="halt">Stop</button></div>`;
+  if (R.halt && left) return `<div class="eng"><span>Stopped with ${jobs(R.todo).replace(/more /g, '')} left to play out.</span><button class="link" data-a="resume">Continue</button></div>`;
   if (R.deepErr) return `<div class="eng">Card effects could not be checked. ${esc(R.deepErr)}</div>`;
-  return done ? `<div class="eng">${plural(done, 'turn')} also played out with full card effects and Triggers.</div>` : '';
+  return done ? `<div class="eng">${plural(done, 'turn')} also played out with full card effects and Triggers.${def ? ` The trained player also checked ${def === 1 ? '1 swing' : def + ' swings'} at you.` : ''}</div>` : '';
 }
 const whereOf = (R, x) => { const w = R.review.moments[x.momentIndex]?.swing; return `Turn ${x.turn}, ${x.side === 'defense' ? (w ? `${tidy(w.name)}'s ${k(w.power)} swing` : 'defending') : x.side === 'setup' ? 'before the swings' : 'attacking'}`; };
 const stepsHtml = a => a?.length ? `<ol>${a.map(s => `<li><span>${esc(tidy(s))}</span></li>`).join('')}</ol>` : '<p class="dim">No plays.</p>';
@@ -337,7 +339,7 @@ function inspect(R, m, t) {
   const T = R.report.turns, at = T.findIndex(x => x.n === t.n), head = `<div class="row tnav"><button class="icon ghost" data-a="step" data-v="-1" aria-label="Previous turn" ${at < 1 ? 'disabled' : ''}>${ic('left')}</button><b>Turn ${esc(t.n)}</b><button class="icon ghost" data-a="step" data-v="1" aria-label="Next turn" ${at >= T.length - 1 ? 'disabled' : ''}>${ic('right')}</button><button data-a="watchrev" data-v="${esc(t.n)}">${ic('watch')}Watch this turn</button></div><p class="dim sm" style="margin-bottom:4px">Turn ${esc(t.n)}, ${t.mine ? 'yours' : 'theirs'}. ${esc(QW[t.quality] || '')}.${t.hand ? ` Hand ${esc(t.hand.me)} to ${esc(t.hand.opp)}.` : ''}</p>`;
   let h = m ? `${head}<h2>${esc(m.title)}</h2><p class="why" style="margin-top:6px">${esc(m.why)}</p>
     <div class="vs"><div class="side"><h3>You played</h3>${m.playedSteps?.length ? stepsHtml(m.playedSteps) : `<p>${esc(tidy(m.played))}</p>`}</div><div class="side bt"><h3>Better</h3>${m.betterSteps?.length ? stepsHtml(m.betterSteps) : `<p>${esc(tidy(m.better))}</p>`}</div></div>
-    ${m.chance ? `<div class="gain"><p>${m.side === 'defense' ? 'Chance to survive' : 'Chance to win'}: <b>${pct(m.chance.from)}</b> as played, <b class="cool">${pct(m.chance.to)}</b> with the better line</p>${meter(m.chance.from, m.chance.to, `${pct(m.chance.from)} as played, ${pct(m.chance.to)} with the better line`)}</div>` : ''}
+    ${m.chance ? `<div class="gain"><p>${m.side === 'defense' && !m.chance.win ? 'Chance to survive' : 'Chance to win'}: <b>${pct(m.chance.from)}</b> as played, <b class="cool">${pct(m.chance.to)}</b> with the better line</p>${meter(m.chance.from, m.chance.to, `${pct(m.chance.from)} as played, ${pct(m.chance.to)} with the better line`)}</div>` : ''}
     ${m.evidence?.length ? `<dl class="ev">${m.evidence.map(e => `<div><dt>${esc(e.label)}</dt><dd>${esc(e.value)}</dd></div>`).join('')}</dl>` : ''}${m.sure ? '' : '<p class="sm dim" style="margin-bottom:14px">This one is an estimate. Read it as something to consider.</p>'}
     <div class="row" style="margin-top:16px">${m.momentIndex != null && R.review.moments[m.momentIndex]?.pos ? `<button class="${drill ? '' : 'go'}" data-a="try" data-v="${esc(m.momentIndex)}">Try it on the board</button>` : ''}${drill ? `<button class="go" data-a="drill" data-v="${esc(R.id + ':' + drill.id)}">Practice this</button>` : ''}<button data-a="askm" data-v="${esc(m.id)}">Ask the coach</button></div>`
     : (R.report.deep?.slow || []).some(x => x.turn === t.n) ? (x => `${head}<h2>${esc(x.ask)}</h2>${slowBody(x)}<div class="row"><button data-a="askt" data-v="${esc(t.n)}">Ask the coach</button></div>`)(R.report.deep.slow.find(x => x.turn === t.n))
@@ -719,7 +721,7 @@ async function startRead(side) {
   if (WG === w) { RP.refresh(); if (CH.open) vChat(); }
 }
 const turnOf = (R, n) => { try { return C.turn(R, n); } catch (e) { return null; } };
-const chance2 = f => f.chance ? `<p class="sm">${f.side === 'defense' ? 'Chance to survive' : 'Chance to win'}: <b>${pct(f.chance.from)}</b> as played, <b class="cool">${pct(f.chance.to)}</b> with the better line</p>` : '';
+const chance2 = f => f.chance ? `<p class="sm">${f.side === 'defense' && !f.chance.win ? 'Chance to survive' : 'Chance to win'}: <b>${pct(f.chance.from)}</b> as played, <b class="cool">${pct(f.chance.to)}</b> with the better line</p>` : '';
 function turnHtml(R, n, at, st) {
   if (!R) return st?.err ? `<p class="dim">The coach could not read this match. ${esc(st.err)}</p>` : `<h3>Turn ${esc(n || 'by turn')}</h3><p class="dim" role="status"><span class="spin"></span> Working through every turn, <span class="rdp">${Math.round((st?.prog || 0) * 100)}%</span>. You can watch while it runs.</p>`;
   const t = turnOf(R, n); if (!t) return '<p class="dim">This turn could not be read.</p>'; const tiny = a => a.map(c => `<button class="link" data-a="peek" data-v="${esc(c.code)}">${esc(tidy(c.name))}</button>${c.n > 1 ? ` x${c.n}` : ''}`).join(', '), q = /^(?:even|unknown)$/.test(t.quality) ? '' : QW[t.quality], P0 = t.odds;
@@ -781,7 +783,7 @@ const ACT = {
   async sim(v) { const s = SIM.find(x => x.path === v); try { startReview(await P.readMatch(v), { src: s?.name, mtime: s?.mtime }); } catch (e) { toast(e.message); } },
   turn(v) { const R = REV, n = +v; R.sel = n; R.mi = R.report.moments.find(m => m.turn === n)?.id ?? null; vReview(); vChat(); toTurn(); }, step(v) { const T = REV.report.turns, i = T.findIndex(t => t.n === REV.sel) + +v; if (T[i]) ACT.turn(T[i].n); }, moment(v) { const m = REV.report.moments.find(x => String(x.id) === v); if (m) { REV.mi = m.id; REV.sel = m.turn; vReview(); vChat(); toTurn(); } },
   try(v) { const m = REV.review.moments[+v]; m.type === 'defense' ? setDef(m) : setBoard(m.pos, `Turn ${m.turn} from your match, at the first swing. Change anything.`); }, askm(v) { const m = REV.report.moments.find(x => String(x.id) === v); openChat(`About turn ${m.turn}: why is the better line better, and how would I have seen it?`); }, askw(v) { CH.free = false; openChat(`What should I learn from turn ${v}?`); }, askt: v => openChat(`What was going on in turn ${v}?`),
-  full(v) { const R = REV; R.halt = false; R.todo = [+v, ...(R.todo || []).filter(n => n !== +v)]; view(); if (!R.busy) pump(R, token); }, halt() { const R = REV; R.halt = true; if (R.busy) { R.todo.unshift(R.busy); R.busy = null; } view(); }, resume() { REV.halt = false; view(); pump(REV, token); },
+  full(v) { const R = REV; R.halt = false; R.todo = [+v, ...(R.todo || []).filter(n => n !== +v)]; view(); if (!R.busy) pump(R, token); }, halt() { const R = REV; R.halt = true; if (R.busy) { R.todo.unshift(R.job); R.busy = null; } view(); }, resume() { REV.halt = false; view(); pump(REV, token); },
   summary() { const R = REV, p = R.report, g = R.game, o = 3 - R.me; copyOut([`Swing Coach: ${tidy(p.headline)}`, `${nm(g.leaders[R.me])} against ${nm(g.leaders[o])}. ${RES[p.result] || ''}${p.score == null ? '' : `, ${Math.round(p.score)} of 100`}.`, '', ...p.moments.slice(0, 3).map(m => tidy(`Turn ${m.turn}: ${m.title}. Better: ${m.betterSteps?.length ? m.betterSteps.join('; ') : m.better}`)), ...(p.strengths[0] ? ['', `Went well: ${tidy(p.strengths[0].title)}.`] : [])].join('\n').replace(/\.\./g, '.'), 'Summary copied.'); },
   backup() { copyOut(JSON.stringify({ app: 'swing-coach', v: 1, at: new Date().toISOString(), games: DATA.games.map(({ _p, _old, ...g }) => g), decks: DATA.decks.map(({ _p, ...d }) => d) }), 'Backup copied. Paste it into a note or a file to keep it.'); },
   async restore() { const v = $('bk').value.trim(); let j; try { j = JSON.parse(v); } catch (e) { return vPrefs(v ? 'That is not a full backup. Copy it again and paste all of it.' : 'Paste a backup into the box first.'); } if (v.length > 8e6 || j?.app !== 'swing-coach' || j.v !== 1 || !Array.isArray(j.games) || !Array.isArray(j.decks)) return vPrefs('That is not a Swing Coach backup.'); let n = { games: 0, decks: 0 }, bad = 0; for (const c in n) for (const d of j[c].slice(0, 2000)) { const x = CLEAN[c](d); if (!x) { bad++; continue; } if (DATA[c].some(y => y.id === x.id)) continue; if (WEB) DATA[c].push(x); else await store.put(c, x.id, x); n[c]++; if (WEB) SY?.mark(c[0], x.id); } if (WEB) for (const c in n) { DATA[c].sort(byAt); store.keep(c); } $('bk').value = ''; vPrefs(`${plural(n.games, 'match')} and ${plural(n.decks, 'deck')} restored.${bad ? ` ${bad} could not be read and were skipped.` : ''}`); view(); },

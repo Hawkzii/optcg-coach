@@ -63,7 +63,24 @@ function reveals(game, me) {
 function cards(game, me) {
   const own = game.turns.filter(t => t.owner === me && t.start), W = {}, w = id => W[id] || (W[id] = { id, name: nm(id) + (G.card(id).cat === 'L' ? ' (Leader)' : ''), plays: 0, swings: 0, hits: 0, drew: 0, lead: G.card(id).cat === 'L' });
   for (const t of own) { for (const a of t.acts || []) if (a[0] === 'P') w(a.slice(2)).plays++; for (const a of t.attacks) { const x = w(a.attacker); x.swings++; if (a.result === 'hit' || a.result === 'life' || a.result === 'win' || (a.result === 'ko' && !a.blocked)) x.hits++; x.drew += (a.counters || []).length + (a.blocked ? 1 : 0); } }
-  const best = Object.values(W).filter(x => x.swings).sort((a, b) => (b.hits * 1.2 + b.drew) - (a.hits * 1.2 + a.drew)).slice(0, 4), stuck = [], last = own[own.length - 1]; if (last) { const seen = {}; for (const t of own) for (const c of t.start[me].hand) if (c.code && c.id) (seen[c.id] = seen[c.id] || { code: c.code, turns: [] }).turns.push(t.n); const endHand = new Set(last.start[me].hand.map(c => c.id)); for (const id in seen) { const s = seen[id]; if (s.turns.length >= 4 && endHand.has(id) && (G.card(s.code).counter < 2 || G.card(s.code).cost >= 7)) stuck.push({ id: s.code, name: nm(s.code), turns: s.turns.length, cost: G.card(s.code).cost, counter: G.card(s.code).counter * 1000 }); } }
+  /* effects count too: a frozen Character is a swing they never got */
+  const cost = c => G.card(c).cost || 0, fx = (game.fx || []).filter(f => f.by === me), N = ids => list([...new Set(ids.map(nm))].slice(0, 3)), E = {}; for (const f of fx) ((E[f.src] ??= {})[f.k] ??= []).push(f);
+  for (const t of game.turns) if (t.owner !== me) for (const a of t.attacks) if (a.blocked) { const e = (E[a.blocked] ??= {}); (e.block ??= []).push(a); }
+  for (const id in E) {
+    const e = E[id], x = w(id), of = k => e[k] || [], foe = k => of(k).filter(f => f.side !== me), say = (v, t) => { x.pts += v; x.notes.push([v, t]); }; x.pts = 0; x.notes = [];
+    const fr = foe('freeze'), ko = foe('ko'), bo = foe('bounce'), re = foe('rest'), dp = of('deploy').filter(f => f.to !== id), dr = sum(of('draw').map(f => f.n)) - of('pay').length, bl = of('block'), wk = of('weaken').filter(f => f.to), dn = sum(of('don').map(f => f.n)), lf = of('life').length;
+    if (fr.length) say(sum(fr.map(f => (G.card(f.to).power >= 5 ? 1.3 : 1) + .05 * cost(f.to))), fr.length > 1 && new Set(fr.map(f => f.to)).size === 1 ? `Froze ${nm(fr[0].to)} ${fr.length} times` : `Froze ${fr.length > 1 ? fr.length + ' Characters: ' : ''}${N(fr.map(f => f.to))}`);
+    if (ko.length) say(sum(ko.map(f => .8 + .2 * cost(f.to))), `K.O.\u2019d ${N(ko.map(f => f.to))} by effect`);
+    if (bo.length) say(sum(bo.map(f => .6 + .2 * cost(f.to))), `Removed ${N(bo.map(f => f.to))}`);
+    if (re.length) say(re.length * .6, `Rested ${N(re.map(f => f.to))}`);
+    if (dp.length) say(sum(dp.map(f => .4 + .2 * cost(f.to))), `Brought out ${N(dp.map(f => f.to))}`);
+    if (dr > 0) say(dr, `Put you up ${pl(dr, 'card')}`);
+    if (bl.length) say(sum(bl.map(a => a.result === 'ko' ? .3 : 1)), `Blocked ${pl(bl.length, 'swing')}`);
+    if (lf) say(lf * 1.2, `Added ${lf} life`); if (dn) say(dn * .3, `Stood up ${dn} DON!!`); if (wk.length) say(wk.length * .4, `Weakened ${pl(wk.length, 'target')}`);
+    /* K.O.ing your own Character so that it does its effect again */
+    const own2 = of('ko').filter(f => f.side === me && fx.some(g => g.src === f.to && g.turn === f.turn && fx.indexOf(g) > fx.indexOf(f))); if (own2.length) say(own2.length * .8, `K.O.’d your own ${N(own2.map(f => f.to))} to use ${own2.length === 1 ? 'its effect' : 'their effects'} again${own2.length > 1 ? `, ${own2.length} times in all` : ''}`);
+  }
+  const score = x => x.hits * 1.2 + x.drew + (x.pts || 0), best = Object.values(W).filter(x => x.swings || x.notes && x.notes.length).sort((a, b) => score(b) - score(a)).slice(0, 4).map(x => ({ ...x, notes: (x.notes || []).sort((a, b) => b[0] - a[0]).slice(0, 3).map(n => n[1]) })), stuck = [], last = own[own.length - 1]; if (last) { const seen = {}; for (const t of own) for (const c of t.start[me].hand) if (c.code && c.id) (seen[c.id] = seen[c.id] || { code: c.code, turns: [] }).turns.push(t.n); const endHand = new Set(last.start[me].hand.map(c => c.id)); for (const id in seen) { const s = seen[id]; if (s.turns.length >= 4 && endHand.has(id) && (G.card(s.code).counter < 2 || G.card(s.code).cost >= 7)) stuck.push({ id: s.code, name: nm(s.code), turns: s.turns.length, cost: G.card(s.code).cost, counter: G.card(s.code).counter * 1000 }); } }
   return { best, stuck: stuck.sort((a, b) => b.turns - a.turns || a.counter - b.counter).slice(0, 4) };
 }
 function plan(game, me) {
@@ -83,8 +100,8 @@ function read(game, me) {
 function text(I) {
   if (!I) return ''; const L = ['WHO WAS AHEAD (estimate at the start of each turn, from the player\u2019s side; learned from simulated games): ' + I.curve.map(c => `turn ${c.n} ${pc(c.s)}`).join(', ')]; if (I.story) L.push(I.story);
   I.shifts.forEach(s => L.push(`BIG SHIFT ${s.title}. ${s.text}`)); if (I.opening) L.push('OPENING HAND: ' + I.opening.hand.map(nm).join(', ') + '. ' + I.opening.text); if (I.plan) L.push('SPEED: ' + I.plan.text); if (I.tempo) L.push(`DON!! USED: ${pc(I.tempo.usedShare)} of what was available. By turn: ` + I.tempo.rows.map(r => `turn ${r.n} used ${r.used} of ${r.don}, played ${r.plays.map(nm).join(' and ') || 'nothing'}, ${r.swings} swings`).join('; '));
-  if (I.cards.best.length) L.push('CARDS THAT DID THE WORK: ' + I.cards.best.map(c => `${c.name}: ${c.swings} swings, ${c.hits} got through, ${c.drew} cards or Blockers used to stop it`).join('; ')); if (I.cards.stuck.length) L.push('STUCK IN HAND: ' + I.cards.stuck.map(c => `${c.name}, cost ${c.cost}, ${c.turns} of the player\u2019s turns`).join('; ')); if (I.triggers) L.push(`TRIGGERS USED: player ${I.triggers.mine}, opponent ${I.triggers.theirs}`); I.lessons.forEach(l => L.push(`${l.title}. ${l.text}`)); return L.join('\n');
+  if (I.cards.best.length) L.push('CARDS THAT DID THE WORK: ' + I.cards.best.map(c => `${c.name}: ${[...c.notes, ...(c.swings ? [`${c.swings} swings, ${c.hits} got through, ${c.drew} cards or Blockers used to stop it`] : [])].join(', ')}`).join('; ')); if (I.cards.stuck.length) L.push('STUCK IN HAND: ' + I.cards.stuck.map(c => `${c.name}, cost ${c.cost}, ${c.turns} of the player\u2019s turns`).join('; ')); if (I.triggers) L.push(`TRIGGERS USED: player ${I.triggers.mine}, opponent ${I.triggers.theirs}`); I.lessons.forEach(l => L.push(`${l.title}. ${l.text}`)); return L.join('\n');
 }
-const api = { read, text, curve, side, parts, _setModel: m => Object.assign(M || {}, m), has: () => !!M };
+const api = { read, credit: cards, text, curve, side, parts, _setModel: m => Object.assign(M || {}, m), has: () => !!M };
 if (node) module.exports = api; else root.Insight = api;
 })(typeof self !== 'undefined' ? self : globalThis);

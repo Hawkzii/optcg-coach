@@ -58,7 +58,7 @@ function tempo(game, me) {
 }
 /* playing a Character that can't attack yet before swinging shows them your turn for free */
 function reveals(game, me) {
-  const out = []; for (const t of game.turns) { if (t.owner !== me || !t.start) continue; const A = t.acts || [], i = A.findIndex(a => a[0] === 'S'); if (i < 1) continue; const c = A.slice(0, i).filter(a => a[0] === 'P').map(a => a.slice(2)).filter(id => { const x = G.card(id); return x.cat === 'C' && !x.rush && !x.rushChar && !/\[On Play\]|\[Your Turn\]|\[Activate: Main\]|\[Opponent/i.test(x.text) && !/gains? (?:\+\d|\[)/i.test(x.text); }); if (c.length) out.push({ turn: t.n, cards: [...new Set(c.map(nm))] }); } return out;
+  const out = []; for (const t of game.turns) { if (t.owner !== me || !t.start) continue; const A = t.acts || [], i = A.findIndex(a => a[0] === 'S'); if (i < 1) continue; const c = A.slice(0, i).filter(a => a[0] === 'P').map(a => a.slice(2)).filter(id => { const x = G.card(id); return !(game.fx || []).some(f => f.turn === t.n && f.by === me && (f.src === id || f.to === id && f.side === me && f.k !== 'freeze')) && x.cat === 'C' && !x.rush && !x.rushChar && !/\[On Play\]|\[Your Turn\]|\[Activate: Main\]|\[Opponent/i.test(x.text) && !/gains? (?:\+\d|\[)/i.test(x.text); }); if (c.length) out.push({ turn: t.n, cards: [...new Set(c.map(nm))] }); } return out;
 }
 function cards(game, me) {
   const own = game.turns.filter(t => t.owner === me && t.start), W = {}, w = id => W[id] || (W[id] = { id, name: nm(id) + (G.card(id).cat === 'L' ? ' (Leader)' : ''), plays: 0, swings: 0, hits: 0, drew: 0, lead: G.card(id).cat === 'L' });

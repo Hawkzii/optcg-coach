@@ -134,8 +134,10 @@ function parseSim(text, opt) {
     if (inWords && turn && who && (m = /\]: (?:Grant|Buff) .*\[([A-Z0-9]+-\d+)\] ([+-]?\d+)( until .*)?$/.exec(body))) { const d = +m[2] / 1000, a = S[d < 0 ? 3 - who : who], b = S[d < 0 ? who : 3 - who]; power([a.leader, ...a.chars].some(c => c.code === m[1]) ? a : b, m[1], d, m[3] ? turn.n + 1 : turn.n); }
     if (inWords && turn && who && (m = /\]: Set .*\[([A-Z0-9]+-\d+)\] Base Power to (\d+)$/.exec(body))) { const a = [S[who], S[3 - who]].find(z => [z.leader, ...z.chars].some(c => c.code === m[1])); if (a) power(a, m[1], +m[2] / 1000 - card(m[1]).power, turn.n); }
     if (turn && who && (m = /\[([A-Z0-9]+-\d+)\] can't (attack|be rested)/.exec(body))) { if (m[2] !== 'attack') { const c = S[3 - who].chars.filter(x => x.code === m[1] && !x.rested && x.held !== turn.n).pop(); if (c) c.held = turn.n; } G.locks.push({ turn: turn.n, side: 3 - who, code: m[1], rest: m[2] !== 'attack' }); }
-    if (turn && who && !/^(?:Hand|Board|Trash|Life|Deploy|Attach|Discard)\b/.test(body)) effect(G, S, who, turn.n, body);
+    if (turn && who && !/^(?:Hand|Board|Trash|Life|Deploy|Attach|Discard)\b/.test(body)) { effect(G, S, who, turn.n, body); if (atk && !atk.result && who !== atk.by) answerFx(atk, body, S[who]); }
     if (turn && who && /^(Deploy|Attach|Discard|Draw|Drew|Trash|.*: )/.test(body) && turn.log.length < 200) turn.log.push((who === 1 ? 'You: ' : 'Opp: ') + body.replace(/\s*\[([A-Z0-9]+-\d+)\]/g, ' ($1)'));
+    /* what came off the top of the deck during the main phase, in order; a search is followed by the cards it passed over (null) */
+    if (turn && who === turn.owner && turn.start && !turn.end) { if (m = /(?:^Drew card from deck|: Reveal and Draw):? .*\[([A-Z0-9]+-\d+)\]$/.exec(body)) (turn.draws ??= []).push(m[1]); else if (m = /: Trash (\d+) Remaining Cards?$/.exec(body)) for (let q = 0; q < +m[1]; q++) (turn.draws ??= []).push(null); }
     if (atk && !atk.result && who === atk.by && (m = /: Rest .*?\[([A-Z0-9]+-\d+)\]$/.exec(body)) && S[3 - who].chars.some(x => x.code === m[1])) (atk.held = atk.held || []).push(m[1]);
     if (turn && (m = /: Rest .*?\[([A-Z0-9]+-\d+)\]$/.exec(body))) for (const o of [3 - who, who]) { const c = S[o] && S[o].chars.find(x => x.code === m[1] && !x.rested); if (c) { c.rested = true; break; } }
     m = /^(.*?) \[([A-Z0-9-]+)\] attacking (.*?) \[([A-Z0-9-]+)\]/.exec(body);
@@ -324,6 +326,13 @@ const evOK = (c, s, t) => { const x = card(c).text || '', q = x.slice(Math.max(0
 const classify = (hand, types) => { const k = types.map(() => 0); let blank = 0; for (const h of hand) { const c = card(h.code); let i = -1; const v = c.ev ? Math.min(c.ev, 2) : c.counter; if (c.ev && c.cost > 0) i = types.findIndex(t => t[1] > 0); else if (v) i = types.findIndex(t => t[0] === v && !t[1]); if (i < 0) blank++; else k[i]++; } return [...k, blank]; };
 const pow = c => card(c.code).power + (c.delta || 0);
 /* Characters an effect stops from attacking (or from being rested) this turn. Copies that did attack are clearly not the ones. */
+/* cards on the board that answer a swing with their effect: which one, what was trashed for it, how much DON!! was rested, what it was aimed at */
+const ANSWERS = c => /\[On Your Opponent's Attack\]/.test(card(c).text || '') && card(c).cat !== 'E';
+function answerFx(atk, body, s) {
+  const m = /^[^\[]*\[([A-Z0-9]+-\d+)\]: (.+)$/.exec(body); if (!m || !ANSWERS(m[1]) || ![s.leader, ...s.chars, ...s.stage].some(c => c.code === m[1])) return; const b = m[2], L = atk.fx ??= [], last = L[L.length - 1], to = ((b.match(/\[([A-Z0-9]+-\d+)\]/g) || []).pop() || '').slice(1, -1); let q;
+  const at = k => { const e = L[L.length - 1]; if (e && e.src === m[1] && !(k && e[k])) return e; const n = { src: m[1] }; L.push(n); return n; };
+  if (/^Trash /.test(b) && to) at('trash').trash = to; else if (q = /^Rest (?:(\d+) )?Don/.exec(b)) { const e = last && last.src === m[1] && !last.done ? last : at('don'); e.don = (e.don || 0) + +(q[1] || 1); } else if (q = /^Buff .* (-?\d+)(?: |$)/.exec(b)) { const e = at('done'); e.done = true; if (+q[1] < 0) e.aim = to; } else at();
+}
 /* what one card's effect did: freeze, K.O., bounce, draw and so on, with the card that caused it */
 function effect(G, S, who, n, body) {
   const m = /^[^\[]*\[([A-Z0-9]+-\d+)\]: (.+)$/.exec(body); if (!m) return; const src = m[1], b = m[2], last = (b.match(/\[([A-Z0-9]+-\d+)\]/g) || []).pop(), to = last && last.slice(1, -1), F = G.fx ??= [], put = (k, x) => F.push({ turn: n, by: who, src, k, ...x }); let q;
@@ -452,6 +461,6 @@ function review(G, me, progress, opt = {}) {
   });
   out.key = out.moments.filter(m => m.weight > 0).sort((a, b) => b.weight - a.weight).slice(0, 3); out.ms = Date.now() - t0; return out;
 }
-const api = { effect, loadCards, card, DB, parseSim, parseOplay, parseAny, attackPos, lockedSet, poolFor, reserve, profile, typeOf, BLOCK, HAS, statics, stands, restand, conds, trace, health, review, pct, pow };
+const api = { ANSWERS, effect, loadCards, card, DB, parseSim, parseOplay, parseAny, attackPos, lockedSet, poolFor, reserve, profile, typeOf, BLOCK, HAS, statics, stands, restand, conds, trace, health, review, pct, pow };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Games = api;
 })(typeof self !== 'undefined' ? self : this);

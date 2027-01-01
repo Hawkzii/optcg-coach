@@ -14,7 +14,7 @@ A player can turn on sync in Settings to have the same history on every device. 
 
 ## How it stays up to date
 
-The site is https://tcgswing.com, on Cloudflare Pages (https://optcg-coach.pages.dev still works and offers to move people over). Every three hours a small timer (`updater/`) has it rebuilt, and each rebuild runs `npm run cloud`:
+The site is https://tcgswing.com, on Cloudflare Pages (https://optcg-coach.pages.dev still works and offers to move people over). Twice a day a small timer (`.github/workflows/daily.yml`) saves the time in `data/tick.txt`, that save has Cloudflare rebuild the site, and each rebuild runs `npm run cloud`:
 
 | What | From |
 |---|---|
@@ -27,8 +27,8 @@ If a source is down or sends something odd, the last good data stays. To update 
 ## Setting it up again
 
 1. Cloudflare, **Workers & Pages**, connect this repository as a Pages site. Build command `npm run cloud`, output folder `dist`.
-2. In that site's settings, add a deploy hook for `main`.
-3. Connect the repository again as a Worker with `updater` as its root folder, and save the hook there as a secret called `HOOK`.
+2. Under the repository's Actions tab, turn workflows on. The timer needs no secret.
+3. Optional: for faster updates, add a deploy hook for `main`, connect the repository again as a Worker with `updater` as its root folder, and save the hook there as a secret called `HOOK`.
 
 ## On your own computer
 
